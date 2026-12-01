@@ -80,9 +80,41 @@
 <?php else: ?>
   <?php if ($selectedOrganization): ?>
   <section class="surface review-panel mb-4">
-    <div class="surface-heading"><div><h2><?= e($selectedOrganization['name']) ?></h2><p><?= $selectedOrganization['organization_type'] === 'farmer_group' ? 'กลุ่มเกษตรกร' : 'สหกรณ์' ?> · จังหวัด<?= e($selectedOrganization['province_name']) ?></p></div><div class="surface-heading-actions"><?php if (account_is_admin($currentUser)): ?><a class="btn btn-outline-primary btn-sm" href="dashboard.php?page=registry&amp;edit=<?= (int) $selectedOrganization['id'] ?>">แก้ไขข้อมูล</a><?php endif; ?><a class="text-link" href="dashboard.php?page=registry">ปิด</a></div></div>
+    <div class="surface-heading">
+      <div><h2><?= e($selectedOrganization['name']) ?></h2><p><?= $selectedOrganization['organization_type'] === 'farmer_group' ? 'กลุ่มเกษตรกร' : 'สหกรณ์' ?> · จังหวัด<?= e($selectedOrganization['province_name']) ?></p></div>
+      <div class="surface-heading-actions">
+        <?php if ($canManageRegistry): ?>
+        <a class="btn btn-outline-primary btn-sm" href="dashboard.php?page=registry&amp;edit=<?= (int) $selectedOrganization['id'] ?>">แก้ไขข้อมูล</a>
+        <?php if (!$showOrganizationRemoval): ?><a class="btn btn-outline-danger btn-sm" href="dashboard.php?page=registry&amp;remove=<?= (int) $selectedOrganization['id'] ?>">ลบหน่วยงาน</a><?php endif; ?>
+        <?php endif; ?>
+        <a class="text-link" href="dashboard.php?page=registry">ปิด</a>
+      </div>
+    </div>
     <div class="review-body">
       <dl class="organization-detail-grid"><div><dt>สถานะข้อมูล</dt><dd><?= $selectedOrganization['profile_status'] === 'complete' ? 'ข้อมูลครบแล้ว' : 'ข้อมูลยังไม่ครบ' ?></dd></div><div><dt>อำเภอ</dt><dd><?= e($selectedOrganization['district'] ?? '—') ?></dd></div><div><dt>โทรศัพท์</dt><dd><?= e($selectedOrganization['phone'] ?? '—') ?></dd></div><div><dt>อีเมล</dt><dd><?= e($selectedOrganization['email'] ?? '—') ?></dd></div></dl>
+      <?php if ($showOrganizationRemoval): ?>
+      <section class="loan-document-admin-clear" aria-labelledby="removeOrganizationTitle">
+        <div class="loan-document-admin-clear-heading">
+          <span><?= app_icon('trash') ?></span>
+          <div><strong id="removeOrganizationTitle">ลบหน่วยงาน</strong><p><?= e($selectedOrganization['name']) ?> · <?= e($selectedOrganization['code']) ?></p></div>
+        </div>
+          <form action="dashboard.php?page=registry&amp;remove=<?= (int) $selectedOrganization['id'] ?>" method="post">
+            <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>">
+            <input type="hidden" name="operation" value="delete_organization">
+            <input type="hidden" name="organization_id" value="<?= (int) $selectedOrganization['id'] ?>">
+            <div class="alert alert-danger mb-0" id="removeOrganizationWarning">
+              <strong>การลบหน่วยงานจะลบทุกกระบวนการที่ผูกอยู่และย้อนกลับไม่ได้</strong>
+              <p class="mb-1">รวมถึงบัญชีสมาชิก คำขอกู้ สัญญา รายการชำระ เอกสาร การมอบหมาย งานติดตาม และการแจ้งเตือนของหน่วยงานนี้</p>
+              <p class="mb-0">ระบบจะระงับและยกเลิกการผูกบัญชีสมาชิกที่ยังถูกอ้างอิงในประวัติของหน่วยงานอื่น</p>
+            </div>
+            <div class="auth-field">
+              <label class="form-label" for="removeOrganizationConfirmation">พิมพ์รหัสหน่วยงาน <strong><?= e($selectedOrganization['code']) ?></strong> เพื่อยืนยันการลบถาวร</label>
+              <input class="form-control" id="removeOrganizationConfirmation" name="remove_confirmation" maxlength="50" autocomplete="off" aria-describedby="removeOrganizationWarning" required>
+            </div>
+            <button class="btn btn-danger" type="submit"><?= app_icon('trash') ?> ลบหน่วยงานถาวร</button>
+          </form>
+      </section>
+      <?php endif; ?>
       <?php if (account_can($currentUser, 'organizations.assign_officer')): ?>
       <form action="dashboard.php?page=registry&amp;view=<?= (int) $selectedOrganization['id'] ?>" method="post" class="assignment-form">
         <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>"><input type="hidden" name="operation" value="assign_officer"><input type="hidden" name="organization_id" value="<?= (int) $selectedOrganization['id'] ?>">
@@ -95,5 +127,40 @@
     </div>
   </section>
   <?php endif; ?>
-  <section class="surface records-section"><div class="loan-list-heading"><div><strong>ทะเบียนหน่วยงาน</strong><span>ทั้งหมด <?= count($registryRows) ?> หน่วยงาน</span></div><?php if (account_is_admin($currentUser)): ?><a class="btn btn-primary" href="dashboard.php?page=registry&amp;action=new"><?= app_icon('building') ?> เพิ่มหน่วยงาน</a><?php endif; ?></div><?php if (!$registryRows): ?><div class="empty-state"><?= app_icon('building') ?><h2>ยังไม่มีข้อมูลหน่วยงาน</h2><p>Admin สามารถเพิ่มหน่วยงานได้โดยตรง หรือสร้างจากขั้นตอนอนุมัติสมาชิก</p></div><?php else: ?><div class="records-wrap"><table class="table records-table mb-0" id="recordsTable"><thead><tr><th>ชื่อหน่วยงาน / รหัส</th><th>ประเภท</th><th>พื้นที่</th><th>เจ้าหน้าที่รับผิดชอบ</th><th>สถานะข้อมูล</th><th data-no-export></th></tr></thead><tbody><?php foreach ($registryRows as $organization): ?><tr><td class="record-primary"><strong><?= e($organization['name']) ?></strong><small><?= e($organization['code']) ?></small></td><td data-label="ประเภท"><?= $organization['organization_type'] === 'farmer_group' ? 'กลุ่มเกษตรกร' : 'สหกรณ์' ?></td><td data-label="พื้นที่"><?= e(($organization['district'] ? $organization['district'] . ' · ' : '') . $organization['province_name']) ?></td><td data-label="เจ้าหน้าที่"><?= e($organization['officer_name'] ?? 'ยังไม่มอบหมาย') ?></td><td data-label="สถานะ"><span class="status-badge <?= $organization['profile_status'] === 'complete' ? 'status-success' : 'status-warning' ?>"><?= $organization['profile_status'] === 'complete' ? 'ครบแล้ว' : 'ยังไม่ครบ' ?></span></td><td class="record-action" data-no-export><a class="btn record-button" href="dashboard.php?page=registry&amp;view=<?= (int) $organization['id'] ?>">รายละเอียด <?= app_icon('chevron') ?></a></td></tr><?php endforeach; ?></tbody></table></div><?php endif; ?></section>
+  <section class="surface records-section">
+    <div class="loan-list-heading">
+      <div><strong>ทะเบียนหน่วยงาน</strong><span>ทั้งหมด <?= count($registryRows) ?> หน่วยงาน</span></div>
+      <?php if ($canManageRegistry): ?><a class="btn btn-primary" href="dashboard.php?page=registry&amp;action=new"><?= app_icon('building') ?> เพิ่มหน่วยงาน</a><?php endif; ?>
+    </div>
+    <?php if (!$registryRows): ?>
+    <div class="empty-state"><?= app_icon('building') ?><h2>ยังไม่มีข้อมูลหน่วยงาน</h2><p>Admin สามารถเพิ่มหน่วยงานได้โดยตรง หรือสร้างจากขั้นตอนอนุมัติสมาชิก</p></div>
+    <?php else: ?>
+    <div class="records-wrap">
+      <table class="table records-table mb-0" id="recordsTable">
+        <thead><tr><th>ชื่อหน่วยงาน / รหัส</th><th>ประเภท</th><th>พื้นที่</th><th>เจ้าหน้าที่รับผิดชอบ</th><th>สถานะข้อมูล</th><th data-no-export>การดำเนินการ</th></tr></thead>
+        <tbody>
+        <?php foreach ($registryRows as $organization): ?>
+          <?php $organizationId = (int) $organization['id']; ?>
+          <tr>
+            <td class="record-primary"><strong><?= e($organization['name']) ?></strong><small><?= e($organization['code']) ?></small></td>
+            <td data-label="ประเภท"><?= $organization['organization_type'] === 'farmer_group' ? 'กลุ่มเกษตรกร' : 'สหกรณ์' ?></td>
+            <td data-label="พื้นที่"><?= e(($organization['district'] ? $organization['district'] . ' · ' : '') . $organization['province_name']) ?></td>
+            <td data-label="เจ้าหน้าที่"><?= e($organization['officer_name'] ?? 'ยังไม่มอบหมาย') ?></td>
+            <td data-label="สถานะ"><span class="status-badge <?= $organization['profile_status'] === 'complete' ? 'status-success' : 'status-warning' ?>"><?= $organization['profile_status'] === 'complete' ? 'ครบแล้ว' : 'ยังไม่ครบ' ?></span></td>
+            <td class="record-action" data-no-export>
+              <div class="record-actions-group">
+                <a class="btn record-button" href="dashboard.php?page=registry&amp;view=<?= $organizationId ?>">รายละเอียด <?= app_icon('chevron') ?></a>
+                <?php if ($canManageRegistry): ?>
+                <a class="btn record-button" href="dashboard.php?page=registry&amp;edit=<?= $organizationId ?>">แก้ไข<span class="visually-hidden"> <?= e($organization['name']) ?></span></a>
+                <a class="btn record-button record-button-danger" href="dashboard.php?page=registry&amp;remove=<?= $organizationId ?>">ลบ<span class="visually-hidden"> <?= e($organization['name']) ?></span></a>
+                <?php endif; ?>
+              </div>
+            </td>
+          </tr>
+        <?php endforeach; ?>
+        </tbody>
+      </table>
+    </div>
+    <?php endif; ?>
+  </section>
 <?php endif; ?>

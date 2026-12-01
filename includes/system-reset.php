@@ -13,7 +13,8 @@ function system_reset_impact(PDO $db, int $adminId): array
         . '(SELECT COUNT(*) FROM repayments) AS repayments, '
         . '(SELECT COUNT(*) FROM organization_documents) AS organization_documents, '
         . '((SELECT COUNT(*) FROM loan_documents) + (SELECT COUNT(*) FROM loan_review_attachments) '
-        . '+ (SELECT COUNT(*) FROM loan_message_attachments) + (SELECT COUNT(*) FROM loan_post_approval_documents)) AS loan_documents, '
+        . '+ (SELECT COUNT(*) FROM loan_message_attachments) + (SELECT COUNT(*) FROM loan_post_approval_documents) '
+        . '+ (SELECT COUNT(*) FROM loan_contract_documents)) AS loan_documents, '
         . '(SELECT COUNT(*) FROM public_documents) AS public_documents, '
         . '(SELECT COUNT(*) FROM workflow_tasks) AS workflow_tasks, '
         . '(SELECT COUNT(*) FROM notifications) AS notifications, '
@@ -31,6 +32,12 @@ function system_reset_storage_path(string $type): string
 {
     if ($type === 'loan') {
         return loan_document_storage_path();
+    }
+    if ($type === 'organization') {
+        $configured = getenv('ORGANIZATION_DOCUMENT_STORAGE_PATH');
+        if ($configured !== false && $configured !== '') {
+            return rtrim($configured, DIRECTORY_SEPARATOR);
+        }
     }
     $folders = [
         'public' => 'public-documents',
@@ -99,7 +106,8 @@ function system_reset_execute(PDO $db, array $actor, string $currentPassword): a
         $reviewFiles = $db->query('SELECT stored_name FROM loan_review_attachments FOR UPDATE')->fetchAll(PDO::FETCH_COLUMN);
         $messageFiles = $db->query('SELECT stored_name FROM loan_message_attachments FOR UPDATE')->fetchAll(PDO::FETCH_COLUMN);
         $postApprovalFiles = $db->query('SELECT stored_name FROM loan_post_approval_documents FOR UPDATE')->fetchAll(PDO::FETCH_COLUMN);
-        $loanFiles = array_merge($loanFiles, $reviewFiles, $messageFiles, $postApprovalFiles);
+        $contractFiles = $db->query('SELECT stored_name FROM loan_contract_documents FOR UPDATE')->fetchAll(PDO::FETCH_COLUMN);
+        $loanFiles = array_merge($loanFiles, $reviewFiles, $messageFiles, $postApprovalFiles, $contractFiles);
         $organizationFiles = $db->query('SELECT stored_name FROM organization_documents')->fetchAll(PDO::FETCH_COLUMN);
 
         $deleteStatements = [

@@ -9,14 +9,22 @@ $contractTone = function (string $status): string {
     return 'warning';
 };
 $contractFormStatus = $selectedContract ? (string) $selectedContract['status'] : '';
+$contractFormValues = $selectedContract ?: [];
 $contractCancellationReason = '';
 if ($selectedContract && $_SERVER['REQUEST_METHOD'] === 'POST' && post_text('operation') === 'save_contract' && (int) post_text('contract_id') === (int) $selectedContract['id']) {
     $contractFormStatus = post_text('contract_status');
     $contractCancellationReason = post_text('cancellation_reason');
+    foreach (['contract_no', 'start_date', 'maturity_date', 'principal_amount', 'interest_rate', 'term_months'] as $field) {
+        if (isset($_POST[$field])) {
+            $contractFormValues[$field] = mb_substr(post_text($field), 0, 50, 'UTF-8');
+        }
+    }
 }
 ?>
 <?php if ($trackingNotice !== ''): ?><div class="alert alert-success" role="status"><?= e($trackingNotice) ?></div><?php endif; ?>
 <?php if ($trackingError !== ''): ?><div class="alert alert-danger" role="alert"><?= e($trackingError) ?></div><?php endif; ?>
+
+<?php if ($showContractRegistration) { require __DIR__ . '/contract-create.php'; } ?>
 
 <section class="tracking-summary-grid" aria-label="สรุปข้อมูลสัญญา">
   <article class="tracking-summary-card"><span class="tracking-summary-icon tone-blue"><?= app_icon('document') ?></span><div><small>สัญญาทั้งหมด</small><strong><?= (int) $trackingSummary['total'] ?><span> สัญญา</span></strong></div></article>
@@ -28,8 +36,14 @@ if ($selectedContract && $_SERVER['REQUEST_METHOD'] === 'POST' && post_text('ope
 <?php if ($selectedContract): ?>
 <section class="surface tracking-detail-panel mb-4" aria-labelledby="contractDetailTitle">
   <div class="surface-heading tracking-heading">
-    <div><h2 id="contractDetailTitle"><?= e($selectedContract['contract_no'] ?: 'สัญญารอระบุเลขที่') ?></h2><p><?= e($selectedContract['organization_name']) ?> · <?= e($selectedContract['application_no']) ?></p></div>
-    <div class="tracking-heading-actions"><a class="btn btn-outline-primary" href="dashboard.php?page=loans&amp;view=<?= (int) $selectedContract['loan_application_id'] ?>#loan-post-approval-documents">ดูคำขอกู้และไฟล์สัญญา</a><a class="btn btn-outline-primary" href="dashboard.php?page=debt&amp;contract=<?= (int) $selectedContract['id'] ?>">ติดตามการชำระ</a><a class="text-link" href="dashboard.php?page=contracts">ปิด</a></div>
+    <div><h2 id="contractDetailTitle"><?= e($selectedContract['contract_no'] ?? 'สัญญารอระบุเลขที่') ?></h2><p><?= e($selectedContract['organization_name']) ?><?php if ($selectedContract['application_no'] !== null): ?> · <?= e($selectedContract['application_no']) ?><?php endif; ?></p></div>
+    <div class="tracking-heading-actions">
+      <?php if ($selectedContract['loan_application_id'] !== null): ?>
+      <a class="btn btn-outline-primary" href="dashboard.php?page=loans&amp;view=<?= (int) $selectedContract['loan_application_id'] ?>#loan-post-approval-documents">ดูคำขอกู้และไฟล์สัญญา</a>
+      <?php endif; ?>
+      <a class="btn btn-outline-primary" href="dashboard.php?page=debt&amp;contract=<?= (int) $selectedContract['id'] ?>">ติดตามการชำระ</a>
+      <a class="text-link" href="dashboard.php?page=contracts">ปิด</a>
+    </div>
   </div>
   <div class="tracking-detail-body">
     <div class="loan-status-line"><span class="status-badge status-<?= e($contractTone($selectedContract['status'])) ?>"><?= e($contractStatusLabels[$selectedContract['status']] ?? $selectedContract['status']) ?></span><?php if ((int) $selectedContract['overdue_count'] > 0): ?><span class="status-badge status-danger">ค้างชำระ <?= (int) $selectedContract['overdue_count'] ?> งวด</span><?php endif; ?></div>
@@ -43,7 +57,7 @@ if ($selectedContract && $_SERVER['REQUEST_METHOD'] === 'POST' && post_text('ope
       <div><dt>วันที่เบิกจ่าย</dt><dd><?= e(post_approval_display_datetime($selectedContract['disbursed_at'])) ?></dd></div>
       <div><dt>เงินต้นคงเหลือ</dt><dd><?= e(number_format((float) $selectedContract['outstanding_principal'], 2)) ?> บาท</dd></div>
       <div><dt>ตารางชำระ</dt><dd><?= (int) $selectedContract['schedule_count'] ?> งวด</dd></div>
-      <div><dt>เจ้าหน้าที่ส่งเสริม</dt><dd><?= e($selectedContract['officer_name'] ?: 'รอมอบหมาย') ?></dd></div>
+      <?php if ($selectedContract['loan_application_id'] !== null): ?><div><dt>เจ้าหน้าที่ส่งเสริม</dt><dd><?= e($selectedContract['officer_name'] ?: 'รอมอบหมาย') ?></dd></div><?php endif; ?>
     </dl>
 
     <?php if (account_can($currentUser, 'contracts.manage') && !in_array($selectedContract['status'], ['active', 'closed', 'cancelled'], true)): ?>
@@ -51,15 +65,24 @@ if ($selectedContract && $_SERVER['REQUEST_METHOD'] === 'POST' && post_text('ope
       <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>"><input type="hidden" name="operation" value="save_contract"><input type="hidden" name="contract_id" value="<?= (int) $selectedContract['id'] ?>">
       <div class="form-section-heading"><div><h3>จัดทำสัญญา</h3><p>บันทึกเลขที่สัญญา วันเริ่ม วันครบกำหนด และเลื่อนสถานะตามลำดับงาน</p></div></div>
       <div class="tracking-form-grid">
-        <div class="auth-field"><label class="form-label" for="contractNo">เลขที่สัญญา</label><input class="form-control" id="contractNo" name="contract_no" maxlength="50" placeholder="เช่น KPS-2569-001" value="<?= e($selectedContract['contract_no'] ?? '') ?>"></div>
-        <div class="auth-field"><label class="form-label" for="contractStartDate">วันที่เริ่มสัญญา</label><input class="form-control" type="date" id="contractStartDate" name="start_date" value="<?= e($selectedContract['start_date'] ?? '') ?>"></div>
-        <div class="auth-field"><label class="form-label" for="contractMaturityDate">วันที่ครบกำหนด</label><input class="form-control" type="date" id="contractMaturityDate" name="maturity_date" value="<?= e($selectedContract['maturity_date'] ?? '') ?>"></div>
+        <div class="auth-field"><label class="form-label" for="contractNo">เลขที่สัญญา</label><input class="form-control" id="contractNo" name="contract_no" maxlength="50" placeholder="เช่น KPS-2569-001" value="<?= e($contractFormValues['contract_no'] ?? '') ?>"<?= $selectedContract['loan_application_id'] === null ? ' required' : '' ?>></div>
+        <div class="auth-field"><label class="form-label" for="contractStartDate">วันที่เริ่มสัญญา</label><input class="form-control" type="date" id="contractStartDate" name="start_date" value="<?= e($contractFormValues['start_date'] ?? '') ?>"></div>
+        <div class="auth-field"><label class="form-label" for="contractMaturityDate">วันที่ครบกำหนด</label><input class="form-control" type="date" id="contractMaturityDate" name="maturity_date" value="<?= e($contractFormValues['maturity_date'] ?? '') ?>"></div>
         <div class="auth-field"><label class="form-label" for="contractStatus">สถานะถัดไป</label><select class="form-select" id="contractStatus" name="contract_status" required><?php foreach (post_approval_contract_transitions($selectedContract['status']) as $status): ?><option value="<?= e($status) ?>"<?= $status === $contractFormStatus ? ' selected' : '' ?>><?= e($contractStatusLabels[$status] ?? $status) ?></option><?php endforeach; ?></select></div>
+        <?php if ($selectedContract['loan_application_id'] === null && $selectedContract['status'] === 'draft' && $canRegisterContract): ?>
+        <?php
+        $contractTermInputId = 'editContract';
+        $contractTermValues = $contractFormValues;
+        require __DIR__ . '/contract-term-fields.php';
+        ?>
+        <?php endif; ?>
       </div>
-      <div class="contract-cancellation-field" id="contractCancellationField" hidden><div class="auth-field"><label class="form-label" for="contractCancellationReason">เหตุผลการยกเลิกสัญญา</label><textarea class="form-control" id="contractCancellationReason" name="cancellation_reason" rows="3" minlength="5" maxlength="1000" disabled><?= e($contractCancellationReason) ?></textarea><p class="field-help mt-2">ยกเลิกได้ก่อนเบิกจ่ายเท่านั้น ระบบจะเก็บสัญญาและประวัติเดิมไว้</p></div></div>
+      <div class="contract-cancellation-field" id="contractCancellationField" hidden><div class="auth-field"><label class="form-label" for="contractCancellationReason">เหตุผลการยกเลิกสัญญา</label><textarea class="form-control" id="contractCancellationReason" name="cancellation_reason" rows="3" minlength="5" maxlength="1000" disabled><?= e($contractCancellationReason) ?></textarea><p class="field-help mt-2">ยกเลิกได้ก่อนเบิกจ่าย เมื่อยกเลิกแล้ว เฉพาะ Admin จะเข้าดูสัญญาและเหตุผลการยกเลิกได้</p></div></div>
       <div class="form-actions"><button class="btn btn-primary" type="submit"><?= app_icon('check') ?> บันทึกข้อมูลสัญญา</button></div>
     </form>
     <?php endif; ?>
+
+    <?php if ($canViewManualContractDocuments) { require __DIR__ . '/contract-attachments.php'; } ?>
 
     <?php if (account_can($currentUser, 'contracts.manage') && in_array($selectedContract['status'], ['signed', 'pending_disbursement'], true)): ?>
     <form class="review-decision-form" action="dashboard.php?page=contracts&amp;contract=<?= (int) $selectedContract['id'] ?>" method="post" data-confirm="ยืนยันว่ามีการเบิกจ่ายแล้วและเปิดใช้งานสัญญานี้?">
@@ -98,12 +121,12 @@ if ($selectedContract && $_SERVER['REQUEST_METHOD'] === 'POST' && post_text('ope
 <section class="surface records-section" aria-label="รายการสัญญาเงินกู้">
   <div class="records-toolbar">
     <div class="search-field"><label class="visually-hidden" for="recordSearch">ค้นหาสัญญา</label><?= app_icon('search') ?><input class="form-control" type="search" id="recordSearch" placeholder="ชื่อหน่วยงาน เลขที่สัญญา หรือเลขที่คำขอ" autocomplete="off"></div>
-    <div class="status-filter"><label class="visually-hidden" for="statusFilter">กรองสถานะ</label><select class="form-select" id="statusFilter"><option value="">ทุกสถานะ</option><?php foreach ($contractStatusLabels as $status => $label): ?><option value="<?= e($status) ?>"><?= e($label) ?></option><?php endforeach; ?></select></div>
+    <div class="status-filter"><label class="visually-hidden" for="statusFilter">กรองสถานะ</label><select class="form-select" id="statusFilter"><option value="">ทุกสถานะ</option><?php foreach ($contractStatusLabels as $status => $label): ?><?php if ($status === 'cancelled' && !account_is_admin($currentUser)) { continue; } ?><option value="<?= e($status) ?>"><?= e($label) ?></option><?php endforeach; ?></select></div>
   </div>
   <div class="results-summary"><span id="resultCount" role="status" aria-live="polite">ทั้งหมด <?= count($contractRows) ?> รายการ</span><button class="btn reset-filter" type="button" id="resetFilters" hidden>ล้างตัวกรอง</button></div>
   <div class="records-wrap">
-    <?php if (!$contractRows): ?><div class="empty-state"><?= app_icon('document') ?><h2>ยังไม่มีรายการสัญญาเงินกู้</h2><p>รายการสัญญาจะแสดงเมื่อจังหวัดแนบไฟล์สัญญาในคำขอที่อนุมัติแล้ว</p><a class="text-link" href="dashboard.php?page=loans">เปิดทะเบียนเงินกู้</a></div><?php else: ?>
-    <table class="table records-table mb-0" id="recordsTable"><thead><tr><th>หน่วยงาน / เลขที่สัญญา</th><th>เลขที่คำขอ</th><th class="amount-cell">เงินต้นคงเหลือ</th><th>ครบกำหนดสัญญา</th><th>สถานะ</th><th data-no-export></th></tr></thead><tbody><?php foreach ($contractRows as $contract): ?><tr data-record data-status="<?= e($contract['status']) ?>"><td class="record-primary"><strong><?= e($contract['organization_name']) ?></strong><small><?= e($contract['contract_no'] ?: 'รอระบุเลขที่สัญญา') ?></small></td><td data-label="เลขที่คำขอ"><?= e($contract['application_no']) ?></td><td data-label="เงินต้นคงเหลือ" class="amount-cell"><?= e(number_format((float) $contract['outstanding_principal'], 2)) ?><span class="mobile-unit"> บาท</span></td><td data-label="ครบกำหนด"><?= e(post_approval_display_date($contract['maturity_date'])) ?></td><td data-label="สถานะ"><span class="status-badge status-<?= e($contractTone($contract['status'])) ?>"><?= e($contractStatusLabels[$contract['status']] ?? $contract['status']) ?></span></td><td class="record-action" data-no-export><a class="btn record-button" href="dashboard.php?page=contracts&amp;contract=<?= (int) $contract['id'] ?>">รายละเอียด <?= app_icon('chevron') ?></a></td></tr><?php endforeach; ?></tbody></table>
+    <?php if (!$contractRows): ?><div class="empty-state"><?= app_icon('document') ?><h2>ยังไม่มีรายการสัญญาเงินกู้</h2></div><?php else: ?>
+    <table class="table records-table mb-0" id="recordsTable"><thead><tr><th>หน่วยงาน / เลขที่สัญญา</th><th>เลขที่คำขอ</th><th class="amount-cell">เงินต้นคงเหลือ</th><th>ครบกำหนดสัญญา</th><th>สถานะ</th><th data-no-export></th></tr></thead><tbody><?php foreach ($contractRows as $contract): ?><tr data-record data-status="<?= e($contract['status']) ?>"><td class="record-primary"><strong><?= e($contract['organization_name']) ?></strong><small><?= e($contract['contract_no'] ?? 'รอระบุเลขที่สัญญา') ?></small></td><td data-label="เลขที่คำขอ"><?= e($contract['application_no'] ?? '—') ?></td><td data-label="เงินต้นคงเหลือ" class="amount-cell"><?= e(number_format((float) $contract['outstanding_principal'], 2)) ?><span class="mobile-unit"> บาท</span></td><td data-label="ครบกำหนด"><?= e(post_approval_display_date($contract['maturity_date'])) ?></td><td data-label="สถานะ"><span class="status-badge status-<?= e($contractTone($contract['status'])) ?>"><?= e($contractStatusLabels[$contract['status']] ?? $contract['status']) ?></span></td><td class="record-action" data-no-export><a class="btn record-button" href="dashboard.php?page=contracts&amp;contract=<?= (int) $contract['id'] ?>">รายละเอียด <?= app_icon('chevron') ?></a></td></tr><?php endforeach; ?></tbody></table>
     <div class="empty-state" id="emptyState" hidden><?= app_icon('search') ?><h2>ไม่พบสัญญาที่ค้นหา</h2><p>กรุณาเปลี่ยนคำค้นหาหรือสถานะ</p><button class="btn btn-outline-primary" type="button" data-reset-filters>ล้างตัวกรอง</button></div>
     <?php endif; ?>
   </div>

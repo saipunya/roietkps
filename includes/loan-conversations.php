@@ -11,6 +11,9 @@ function loan_conversation_channels(array $user, array $loan): array
         'cooperative' => 'สหกรณ์ ↔ เจ้าหน้าที่ส่งเสริม',
         'province' => 'เจ้าหน้าที่ส่งเสริม ↔ เจ้าหน้าที่จังหวัด',
     ];
+    if (($loan['status'] ?? null) === 'cancelled' || ($loan['contract_status'] ?? null) === 'cancelled') {
+        return account_is_admin($user) ? $channels : [];
+    }
     if ($user['role_code'] === 'cooperative_user' && (int) $user['cooperative_id'] === (int) $loan['cooperative_id']) {
         return ['cooperative' => $channels['cooperative']];
     }
@@ -88,8 +91,10 @@ function loan_conversation_post(PDO $db, array $author, int $applicationId, stri
     if (!preg_match('/\A[a-f0-9]{32}\z/', $token) || !mb_check_encoding($body, 'UTF-8') || mb_strlen($body, 'UTF-8') > 2000) {
         throw new DomainException('กรุณาตรวจสอบข้อความและลองส่งอีกครั้ง ข้อความยาวได้ไม่เกิน 2,000 ตัวอักษร');
     }
-    $query = $db->prepare('SELECT a.application_no, a.cooperative_id, a.assigned_officer_id, c.province_id AS organization_province_id
-        FROM loan_applications a JOIN cooperatives c ON c.id = a.cooperative_id WHERE a.id = ? FOR UPDATE');
+    $visibility = loan_visibility_scope();
+    $query = $db->prepare("SELECT a.application_no, a.cooperative_id, a.assigned_officer_id, c.province_id AS organization_province_id
+        FROM loan_applications a JOIN cooperatives c ON c.id = a.cooperative_id
+        LEFT JOIN loan_contracts lc ON lc.loan_application_id = a.id WHERE a.id = ? AND {$visibility} FOR UPDATE");
     $query->execute([$applicationId]);
     $loan = $query->fetch();
     $channels = $loan ? loan_conversation_channels($author, $loan) : [];
@@ -126,9 +131,10 @@ function loan_conversation_post(PDO $db, array $author, int $applicationId, stri
 
 function loan_conversation_attachment_access_row(PDO $db, array $user, int $attachmentId): ?array
 {
-    $query = $db->prepare('SELECT f.*, m.channel, a.cooperative_id, a.assigned_officer_id, c.province_id AS organization_province_id
+    $query = $db->prepare('SELECT f.*, m.channel, a.cooperative_id, a.assigned_officer_id, a.status, lc.status AS contract_status, c.province_id AS organization_province_id
         FROM loan_message_attachments f JOIN loan_messages m ON m.id = f.loan_message_id
-        JOIN loan_applications a ON a.id = m.loan_application_id JOIN cooperatives c ON c.id = a.cooperative_id WHERE f.id = ?');
+        JOIN loan_applications a ON a.id = m.loan_application_id JOIN cooperatives c ON c.id = a.cooperative_id
+        LEFT JOIN loan_contracts lc ON lc.loan_application_id = a.id WHERE f.id = ?');
     $query->execute([$attachmentId]);
     $attachment = $query->fetch();
     if (!$attachment) {

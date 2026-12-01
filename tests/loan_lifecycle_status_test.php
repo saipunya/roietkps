@@ -120,6 +120,7 @@ lifecycle_check((int) $db->query("SELECT COUNT(*) FROM loan_guarantors WHERE loa
 lifecycle_check($db->query("SELECT status FROM workflow_tasks WHERE entity_type = 'loan_application' AND entity_id = {$applicationId}")->fetchColumn() === 'cancelled', 'Open workflow task was not cancelled.');
 lifecycle_check((int) $db->query("SELECT COUNT(*) FROM audit_logs WHERE action = 'loan.cancel' AND entity_id = {$applicationId}")->fetchColumn() === 1, 'Cancellation audit was not created.');
 lifecycle_check((int) $db->query("SELECT COUNT(*) FROM notifications WHERE user_id = {$officerId} AND entity_type = 'loan_application' AND entity_id = {$applicationId}")->fetchColumn() === 1, 'Responsible officer was not notified.');
+lifecycle_check(notification_menu_data($db, $officer) === ['unread' => 0, 'items' => []], 'The officer notification menu exposed a cancelled application.');
 
 $provinceApplicationNo = 'PROV-' . strtoupper($suffix);
 $insertApplication->execute([$provinceApplicationNo, $cooperativeId, $cooperativeUserId, $officerId, 'คำขอในขั้นจังหวัด', 'province_review']);

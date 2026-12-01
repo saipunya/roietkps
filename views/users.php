@@ -110,7 +110,7 @@
 <section class="surface review-panel mb-4" aria-labelledby="reviewTitle">
   <div class="surface-heading"><div><h2 id="reviewTitle">พิจารณาคำขอสมัครสมาชิก</h2><p><?= e($reviewRequest['full_name']) ?> · <?= e($reviewRequest['username']) ?></p></div><a class="text-link" href="dashboard.php?page=users&amp;status=pending">ปิด</a></div>
   <div class="review-body">
-    <p><strong>หน่วยงาน:</strong> <?= e($reviewRequest['organization']) ?><br><strong>ประเภทหน่วยงาน:</strong> <?= e(organization_type_labels()[$reviewRequest['organization_type']] ?? $reviewRequest['organization_type']) ?><br><strong>ประเภทบัญชี:</strong> <?= e(request_roles()[$reviewRequest['requested_role']]) ?></p>
+    <p><strong>หน่วยงาน:</strong> <?= e($reviewRequest['organization']) ?><br><strong>ประเภทหน่วยงาน:</strong> <?= e(organization_type_labels()[$reviewRequest['organization_type']] ?? $reviewRequest['organization_type']) ?><br><strong>ประเภทบัญชี:</strong> <?= e(assignable_roles()[$reviewRequest['requested_role']] ?? $reviewRequest['requested_role']) ?></p>
     <form action="dashboard.php?page=users&amp;status=pending" method="post" id="approvalForm">
       <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>"><input type="hidden" name="operation" value="review_registration"><input type="hidden" name="user_id" value="<?= (int) $reviewRequest['id'] ?>">
       <div class="row g-3">

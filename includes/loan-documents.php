@@ -711,7 +711,11 @@ function loan_document_access_row(PDO $db, array $user, int $documentId): ?array
 {
     $archiveScope = loan_document_archive_schema_ready($db) ? ' AND d.archived_at IS NULL' : '';
     $draftScope = loan_document_can_view_drafts($user) ? '' : ' AND d.is_draft = 0';
-    $query = $db->prepare('SELECT d.*, a.cooperative_id, a.assigned_officer_id, c.province_id FROM loan_documents d JOIN loan_applications a ON a.id = d.loan_application_id JOIN cooperatives c ON c.id = a.cooperative_id WHERE d.id = ?' . $archiveScope . $draftScope);
+    $visibility = loan_visibility_scope($user);
+    $query = $db->prepare("SELECT d.*, a.cooperative_id, a.assigned_officer_id, c.province_id
+        FROM loan_documents d JOIN loan_applications a ON a.id = d.loan_application_id
+        JOIN cooperatives c ON c.id = a.cooperative_id LEFT JOIN loan_contracts lc ON lc.loan_application_id = a.id
+        WHERE d.id = ? AND {$visibility}" . $archiveScope . $draftScope);
     $query->execute([$documentId]);
     $document = $query->fetch();
     return $document && loan_document_user_can_access($db, $user, $document) ? $document : null;
@@ -740,7 +744,9 @@ function loan_post_approval_store(PDO $db, array $actor, int $applicationId, str
     if (!isset(loan_post_approval_document_kinds()[$kind])) {
         throw new DomainException('กรุณาเลือกประเภทเอกสารหลังอนุมัติ');
     }
-    $query = $db->prepare('SELECT a.*, c.province_id FROM loan_applications a JOIN cooperatives c ON c.id = a.cooperative_id WHERE a.id = ? FOR UPDATE');
+    $visibility = loan_visibility_scope($actor);
+    $query = $db->prepare("SELECT a.*, c.province_id FROM loan_applications a JOIN cooperatives c ON c.id = a.cooperative_id
+        LEFT JOIN loan_contracts lc ON lc.loan_application_id = a.id WHERE a.id = ? AND {$visibility} FOR UPDATE");
     $query->execute([$applicationId]);
     $loan = $query->fetch();
     if (!$loan || !loan_post_approval_can_upload($actor, $loan)) {
@@ -789,9 +795,11 @@ function loan_post_approval_document_access_row(PDO $db, array $user, int $docum
     if (!account_can($user, 'contracts.view')) {
         return null;
     }
+    $visibility = loan_visibility_scope($user);
     $query = $db->prepare("SELECT d.*, a.cooperative_id, a.assigned_officer_id, c.province_id
         FROM loan_post_approval_documents d JOIN loan_applications a ON a.id = d.loan_application_id
-        JOIN cooperatives c ON c.id = a.cooperative_id WHERE d.id = ? AND a.status = 'approved'");
+        JOIN cooperatives c ON c.id = a.cooperative_id LEFT JOIN loan_contracts lc ON lc.loan_application_id = a.id
+        WHERE d.id = ? AND a.status = 'approved' AND {$visibility}");
     $query->execute([$documentId]);
     $document = $query->fetch();
     return $document && loan_document_user_can_access($db, $user, $document) ? $document : null;
@@ -799,10 +807,11 @@ function loan_post_approval_document_access_row(PDO $db, array $user, int $docum
 
 function loan_review_attachment_access_row(PDO $db, array $user, int $attachmentId): ?array
 {
+    $visibility = loan_visibility_scope($user);
     $query = $db->prepare("SELECT f.*, a.cooperative_id, a.assigned_officer_id, c.province_id
         FROM loan_review_attachments f JOIN loan_reviews r ON r.id = f.loan_review_id
         JOIN loan_applications a ON a.id = r.loan_application_id JOIN cooperatives c ON c.id = a.cooperative_id
-        WHERE f.id = ?");
+        LEFT JOIN loan_contracts lc ON lc.loan_application_id = a.id WHERE f.id = ? AND {$visibility}");
     $query->execute([$attachmentId]);
     $attachment = $query->fetch();
     return $attachment && loan_document_user_can_access($db, $user, $attachment) ? $attachment : null;
@@ -814,7 +823,7 @@ function loan_document_user_can_access(PDO $db, array $user, array $document): b
         return false;
     }
     $allowed = ($user['role_code'] === 'cooperative_user' && $user['cooperative_id'] !== null && (int) $user['cooperative_id'] === (int) $document['cooperative_id'])
-        || (role_is_provincial($user['role_code']) && $user['province_id'] !== null && $document['province_id'] !== null && (int) $user['province_id'] === (int) $document['province_id'])
+        || (role_has_province_wide_access($user['role_code']) && $user['province_id'] !== null && $document['province_id'] !== null && (int) $user['province_id'] === (int) $document['province_id'])
         || in_array($user['role_code'], ['system_admin', 'central_officer'], true);
     if ($user['role_code'] === 'promotion_officer') {
         if ((int) $document['assigned_officer_id'] === (int) $user['id']) {

@@ -116,6 +116,7 @@ $canReviewPromotionDocuments = $currentUser['role_code'] === 'promotion_officer'
 <?php endif; ?>
 
 <?php if ($selectedLoan && !$showLoanForm): ?>
+<?php $testDeletePost = $_SERVER['REQUEST_METHOD'] === 'POST' && post_text('operation') === 'delete_test_loan' && post_text('application_id') === (string) $selectedLoan['id']; ?>
 <section class="surface loan-detail-panel mb-4">
   <div class="surface-heading"><div><h2><?= e($selectedLoan['application_no']) ?></h2><p><?= e($selectedLoan['organization_name']) ?></p></div><a class="text-link" href="<?= e($loanListUrl) ?>">ปิด</a></div>
   <div class="loan-detail-body">
@@ -155,7 +156,7 @@ $canReviewPromotionDocuments = $currentUser['role_code'] === 'promotion_officer'
       <summary>ยกเลิกคำขอกู้นี้</summary>
       <form action="dashboard.php?page=loans&amp;view=<?= (int) $selectedLoan['id'] ?>" method="post" data-confirm="ยืนยันการยกเลิกคำขอกู้ <?= e($selectedLoan['application_no']) ?>? การดำเนินการนี้ย้อนกลับผ่านหน้าระบบไม่ได้">
         <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>"><input type="hidden" name="operation" value="cancel_application"><input type="hidden" name="application_id" value="<?= (int) $selectedLoan['id'] ?>">
-        <div><strong>ผลของการยกเลิก</strong><p>ระบบจะหยุดงานตรวจสอบรายการนี้ แต่ยังเก็บข้อมูล เอกสาร เหตุผล และประวัติไว้ตรวจสอบภายหลัง</p></div>
+        <div><strong>ผลของการยกเลิก</strong><p>เมื่อยกเลิกแล้ว เฉพาะ Admin จะเข้าดูคำขอ เอกสาร และเหตุผลการยกเลิกได้</p></div>
         <div class="auth-field"><label class="form-label" for="cancellationReason">เหตุผลการยกเลิก</label><textarea class="form-control" id="cancellationReason" name="cancellation_reason" rows="3" minlength="5" maxlength="1000" required></textarea></div>
         <div class="auth-field"><label class="form-label" for="cancellationConfirmation">พิมพ์เลขที่คำขอ <strong><?= e($selectedLoan['application_no']) ?></strong> เพื่อยืนยัน</label><input class="form-control" id="cancellationConfirmation" name="cancellation_confirmation" maxlength="50" autocomplete="off" required></div>
         <button class="btn btn-outline-danger" type="submit"><?= app_icon('alert') ?> ยืนยันยกเลิกคำขอ</button>
@@ -280,6 +281,35 @@ $canReviewPromotionDocuments = $currentUser['role_code'] === 'promotion_officer'
         </div>
       </div>
     <?php endif; ?>
+    <?php if ($adminLoanEditor): ?>
+    <section class="loan-document-admin-clear" aria-labelledby="loanTestDeleteTitle">
+      <div class="loan-document-admin-clear-heading">
+        <span aria-hidden="true"><?= app_icon('trash') ?></span>
+        <div><strong id="loanTestDeleteTitle">ลบคำขอกู้ทดสอบ</strong><p>ใช้กับคำขอที่สร้างเพื่อทดสอบระบบเท่านั้น การลบย้อนกลับไม่ได้</p></div>
+      </div>
+      <details<?= $testDeletePost ? ' open' : '' ?>>
+        <summary>เปิดแบบฟอร์มยืนยันการลบ</summary>
+        <form action="dashboard.php?page=loans&amp;view=<?= (int) $selectedLoan['id'] ?>" method="post" data-confirm="ยืนยันลบคำขอกู้ทดสอบและข้อมูลที่เกี่ยวข้องอย่างถาวรหรือไม่?">
+          <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>">
+          <input type="hidden" name="operation" value="delete_test_loan">
+          <input type="hidden" name="application_id" value="<?= (int) $selectedLoan['id'] ?>">
+          <div class="loan-document-clear-impact" role="note">
+            <strong>ข้อมูลที่จะถูกลบ</strong><span>คำขอ ผู้ค้ำประกัน เอกสาร ข้อความ ผลตรวจ สัญญา งวดชำระ รายการรับชำระ ประวัติติดตาม และงานหรือการแจ้งเตือนของคำขอนี้</span>
+            <strong>บันทึกการลบ</strong><span>ระบบบันทึกผู้ดำเนินการ เลขที่คำขอ และเหตุผลการลบ</span>
+          </div>
+          <div class="auth-field">
+            <label class="form-label" for="loanTestDeleteReason">เหตุผลการลบ</label>
+            <textarea class="form-control" id="loanTestDeleteReason" name="delete_reason" rows="2" minlength="5" maxlength="500" required><?= $testDeletePost ? e(mb_substr(post_text('delete_reason'), 0, 500, 'UTF-8')) : '' ?></textarea>
+          </div>
+          <div class="auth-field">
+            <label class="form-label" for="loanTestDeleteConfirmation">พิมพ์เลขที่คำขอ <strong><?= e($selectedLoan['application_no']) ?></strong> เพื่อยืนยัน</label>
+            <input class="form-control" id="loanTestDeleteConfirmation" name="delete_confirmation" maxlength="50" autocomplete="off" required>
+          </div>
+          <button class="btn btn-danger" type="submit"><?= app_icon('trash') ?> ลบคำขอกู้ทดสอบ</button>
+        </form>
+      </details>
+    </section>
+    <?php endif; ?>
   </div>
 </section>
 <?php endif; ?>
@@ -287,7 +317,7 @@ $canReviewPromotionDocuments = $currentUser['role_code'] === 'promotion_officer'
 <section class="surface records-section" aria-label="รายการคำขอกู้">
   <div class="loan-list-heading"><div><strong>คำขอกู้ทั้งหมด</strong><span><?= count($loanRows) ?> รายการ</span></div><?php if ($adminLoanEditor): ?><?php if ($loanOrganizations): ?><a class="btn btn-primary" href="dashboard.php?page=loans&amp;action=new"><?= app_icon('document') ?> เพิ่มคำขอกู้</a><?php else: ?><a class="btn btn-outline-primary" href="dashboard.php?page=registry&amp;action=new">เพิ่มหน่วยงานก่อน</a><?php endif; ?><?php elseif ($currentUser['role_code'] === 'cooperative_user'): ?><?php if ($cooperativeProfileComplete): ?><a class="btn btn-primary" href="dashboard.php?page=loans&amp;action=new"><?= app_icon('document') ?> สร้างคำขอกู้</a><?php else: ?><a class="btn btn-outline-primary" href="dashboard.php?page=registry">กรอกข้อมูลหน่วยงานก่อน</a><?php endif; ?><?php endif; ?></div>
   <?php if (!$loanRows): ?><div class="empty-state"><?= app_icon('document') ?><h2>ยังไม่มีคำขอกู้</h2><p>เมื่อสร้างหรือได้รับมอบหมายคำขอ รายการจะแสดงที่นี่</p></div><?php else: ?>
-  <div class="records-toolbar loan-records-toolbar"><div class="search-field"><label class="visually-hidden" for="recordSearch">ค้นหาคำขอกู้</label><?= app_icon('search') ?><input class="form-control" type="search" id="recordSearch" placeholder="ชื่อหน่วยงาน เลขที่คำขอ หรือวัตถุประสงค์" autocomplete="off"></div><div class="status-filter"><label class="visually-hidden" for="statusFilter">กรองสถานะ</label><select class="form-select" id="statusFilter"><option value="">ทุกสถานะ</option><option value="draft">ฉบับร่าง</option><option value="pending_approval">เสนอขออนุมัติ</option><option value="province_review"<?= $provinceQueue ? ' selected' : '' ?>>รอจังหวัดตรวจสอบ</option><option value="revision">ส่งกลับแก้ไข</option><option value="approved">อนุมัติ</option><option value="completed">เสร็จสิ้น</option><option value="cancelled">ยกเลิก</option><option value="rejected">ไม่อนุมัติ</option></select></div></div>
+  <div class="records-toolbar loan-records-toolbar"><div class="search-field"><label class="visually-hidden" for="recordSearch">ค้นหาคำขอกู้</label><?= app_icon('search') ?><input class="form-control" type="search" id="recordSearch" placeholder="ชื่อหน่วยงาน เลขที่คำขอ หรือวัตถุประสงค์" autocomplete="off"></div><div class="status-filter"><label class="visually-hidden" for="statusFilter">กรองสถานะ</label><select class="form-select" id="statusFilter"><option value="">ทุกสถานะ</option><option value="draft">ฉบับร่าง</option><option value="pending_approval">เสนอขออนุมัติ</option><option value="province_review"<?= $provinceQueue ? ' selected' : '' ?>>รอจังหวัดตรวจสอบ</option><option value="revision">ส่งกลับแก้ไข</option><option value="approved">อนุมัติ</option><option value="completed">เสร็จสิ้น</option><?php if ($adminLoanEditor): ?><option value="cancelled">ยกเลิก</option><?php endif; ?><option value="rejected">ไม่อนุมัติ</option></select></div></div>
   <div class="results-summary"><span id="resultCount" role="status" aria-live="polite">แสดง <?= $visibleLoanCount ?> จาก <?= count($loanRows) ?> รายการ</span><button class="btn reset-filter" type="button" id="resetFilters" hidden>ล้างตัวกรอง</button></div>
   <div class="records-wrap"><table class="table records-table mb-0" id="recordsTable"><thead><tr><th>หน่วยงาน / เลขที่คำขอ</th><th>วัตถุประสงค์</th><th class="amount-cell">วงเงินที่ขอ</th><th>ครบกำหนดชำระ</th><th>ผู้รับผิดชอบ</th><th>สถานะคำขอ</th><th>สถานะเอกสาร</th><th data-no-export></th></tr></thead><tbody><?php foreach ($loanRows as $loan): ?><?php
     $loanId = (int) $loan['id'];

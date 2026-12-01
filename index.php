@@ -41,7 +41,7 @@ try {
     }
 
     if ($page === 'dashboard') {
-        $dashboardData = load_public_dashboard_data(app_db(), $currentUser !== null);
+        $dashboardData = load_public_dashboard_data(app_db(), $currentUser !== null, $currentUser);
         define('PUBLIC_DOCUMENTS_LIBRARY_ONLY', true);
         require_once __DIR__ . '/includes/public-documents.php';
         try {

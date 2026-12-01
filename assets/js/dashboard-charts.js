@@ -86,13 +86,22 @@
     }
   };
 
+  const statusColors = {
+    'ฉบับร่าง': '#9aa8a0',
+    'เสนอขออนุมัติ': '#5378a2',
+    'ส่งกลับแก้ไข': '#d49a35',
+    'อนุมัติ': '#33775c',
+    'เสร็จสิ้น': '#69a27e',
+    'ยกเลิก': '#b95b54',
+    'ไม่อนุมัติ': '#7e6a68'
+  };
   new Chart(statusCanvas, {
     type: 'doughnut',
     data: {
       labels: data.request_status.labels,
       datasets: [{
         data: data.request_status.values,
-        backgroundColor: ['#9aa8a0', '#5378a2', '#d49a35', '#33775c', '#69a27e', '#b95b54', '#7e6a68'],
+        backgroundColor: data.request_status.labels.map(function (label) { return statusColors[label]; }),
         borderColor: '#ffffff',
         borderWidth: 4,
         hoverOffset: 5

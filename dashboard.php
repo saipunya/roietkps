@@ -16,23 +16,19 @@ $notificationMenu = ['unread' => 0, 'items' => []];
 
 try {
     $currentUser = require_account();
-    $permission = $pages[$page]['permission'];
-    if ($permission !== null && !account_can($currentUser, $permission)) {
+    if (!workspace_page_can_access($currentUser, $pages[$page])) {
         http_response_code(403);
         exit('คุณไม่มีสิทธิ์เข้าถึงหน้านี้');
     }
-    if (!empty($pages[$page]['provincial_director_only']) && ($currentUser['role_code'] ?? '') !== 'provincial_director') {
-        http_response_code(403);
-        exit('หน้านี้สำหรับผู้บริหารสหกรณ์จังหวัดเท่านั้น');
-    }
 
-    if (account_can($currentUser, 'notifications.view')) {
+    $canViewNotifications = workspace_page_can_access($currentUser, $pages['notifications']);
+    if ($canViewNotifications) {
         $lastTrackingRefresh = isset($_SESSION['tracking_refreshed_at']) ? (int) $_SESSION['tracking_refreshed_at'] : 0;
         if (time() - $lastTrackingRefresh >= 300 || $page === 'notifications') {
             tracking_refresh_user(app_db(), $currentUser);
             $_SESSION['tracking_refreshed_at'] = time();
         }
-        $notificationMenu = notification_menu_data(app_db(), (int) $currentUser['id']);
+        $notificationMenu = notification_menu_data(app_db(), $currentUser);
     }
 
     if ($page === 'users') {
@@ -78,7 +74,7 @@ require __DIR__ . '/nav.php';
       <span class="topbar-title">สำนักงานสหกรณ์จังหวัดร้อยเอ็ด</span>
     </div>
     <div class="topbar-actions">
-      <?php if (account_can($currentUser, 'notifications.view')): ?>
+      <?php if ($canViewNotifications): ?>
       <div class="dropdown notification-dropdown">
         <button class="btn icon-button notification-button" type="button" data-bs-toggle="dropdown" data-bs-auto-close="outside" aria-expanded="false" aria-label="การแจ้งเตือนที่ยังไม่อ่าน <?= (int) $notificationMenu['unread'] ?> รายการ">
           <?= app_icon('bell') ?><?php if ($notificationMenu['unread'] > 0): ?><span class="notification-count"><?= e(min(99, $notificationMenu['unread'])) ?><?= $notificationMenu['unread'] > 99 ? '+' : '' ?></span><?php endif; ?>
@@ -102,10 +98,16 @@ require __DIR__ . '/nav.php';
   <main id="main-content" class="main-content" tabindex="-1">
     <div class="page-heading">
       <div><h1><?= e($pageTitle) ?></h1><p class="page-description"><?= e($pages[$page]['description']) ?></p></div>
-      <?php if ($isDashboard && account_can($currentUser, 'loans.view')): ?>
+      <?php if ($isDashboard && workspace_page_can_access($currentUser, $pages['loans'])): ?>
       <a class="btn btn-primary" href="dashboard.php?page=loans"><?= app_icon('document') ?> ดูทะเบียนเงินกู้</a>
       <?php elseif (in_array($page, ['registry', 'loans', 'loan-documents', 'contracts', 'debt'], true)): ?>
-      <button class="btn btn-outline-primary" type="button" data-export-table="recordsTable" data-export-name="<?= e($page) ?>.csv"><?= app_icon('download') ?> ส่งออก CSV</button>
+      <?php $showAddContract = $page === 'contracts' && $canRegisterContract && !$showContractRegistration; ?>
+      <?php if ($showAddContract): ?>
+      <div class="d-flex flex-wrap gap-2">
+        <a class="btn btn-primary" href="dashboard.php?page=contracts&amp;action=new"><?= app_icon('document') ?> เพิ่มสัญญาเงินกู้</a>
+      <?php endif; ?>
+        <button class="btn btn-outline-primary" type="button" data-export-table="recordsTable" data-export-name="<?= e($page) ?>.csv"><?= app_icon('download') ?> ส่งออก CSV</button>
+      <?php if ($showAddContract): ?></div><?php endif; ?>
       <?php endif; ?>
     </div>
     <?php

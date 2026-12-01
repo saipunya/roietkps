@@ -4,9 +4,11 @@ $registryError = '';
 $registryNotice = isset($_SESSION['registry_notice']) ? (string) $_SESSION['registry_notice'] : '';
 unset($_SESSION['registry_notice']);
 $db = app_db();
-$showOrganizationForm = account_is_admin($currentUser) && isset($_GET['action']) && $_GET['action'] === 'new';
-$editOrganizationId = account_is_admin($currentUser) && isset($_GET['edit']) && is_scalar($_GET['edit']) ? (int) $_GET['edit'] : 0;
+$canManageRegistry = account_is_admin($currentUser) && account_can($currentUser, 'cooperatives.manage');
+$showOrganizationForm = $canManageRegistry && ($_GET['action'] ?? '') === 'new';
+$editOrganizationId = $canManageRegistry && isset($_GET['edit']) && is_scalar($_GET['edit']) ? (int) $_GET['edit'] : 0;
 $showOrganizationEdit = $editOrganizationId > 0;
+$removeOrganizationId = $canManageRegistry && isset($_GET['remove']) && is_scalar($_GET['remove']) ? (int) $_GET['remove'] : 0;
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!csrf_valid($_POST['csrf_token'] ?? null)) {
@@ -16,7 +18,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         try {
             $operation = post_text('operation');
             if ($operation === 'create_organization') {
-                if (!account_is_admin($currentUser) || !account_can($currentUser, 'cooperatives.manage')) {
+                if (!$canManageRegistry) {
                     throw new DomainException('คุณไม่มีสิทธิ์เพิ่มข้อมูลหน่วยงาน');
                 }
                 $code = strtoupper(post_text('code'));
@@ -76,7 +78,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 exit;
             }
             if ($operation === 'update_organization') {
-                if (!account_is_admin($currentUser) || !account_can($currentUser, 'cooperatives.manage')) {
+                if (!$canManageRegistry) {
                     throw new DomainException('คุณไม่มีสิทธิ์แก้ไขข้อมูลหน่วยงาน');
                 }
                 $organizationId = filter_var(post_text('organization_id'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) ?: 0;
@@ -105,22 +107,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if ($email === '' || strlen($email) > 254 || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
                     throw new DomainException('กรุณากรอกอีเมลให้ถูกต้อง');
                 }
-                foreach ([$registrationNo => 50, $subdistrict => 100, $postalCode => 10] as $value => $maximum) {
+                foreach ([[$registrationNo, 50], [$subdistrict, 100], [$postalCode, 10]] as [$value, $maximum]) {
                     if (mb_strlen($value, 'UTF-8') > $maximum) {
                         throw new DomainException('ข้อมูลหน่วยงานยาวเกินกำหนด');
                     }
                 }
                 $db->beginTransaction();
-                $query = $db->prepare("SELECT * FROM cooperatives WHERE id = ? AND status = 'active' FOR UPDATE");
+                $query = $db->prepare('SELECT * FROM cooperatives WHERE id = ? FOR UPDATE');
                 $query->execute([$organizationId]);
                 $oldOrganization = $query->fetch();
                 if (!$oldOrganization) {
                     throw new DomainException('ไม่พบหน่วยงานที่ต้องการแก้ไข');
                 }
-                $duplicate = $db->prepare("SELECT id FROM cooperatives WHERE name = ? AND province_id = ? AND id <> ? AND status = 'active'");
-                $duplicate->execute([$name, $oldOrganization['province_id'], $organizationId]);
-                if ($duplicate->fetchColumn()) {
-                    throw new DomainException('มีหน่วยงานชื่อนี้ในจังหวัดเดียวกันแล้ว');
+                if ($oldOrganization['status'] === 'active') {
+                    $duplicate = $db->prepare("SELECT id FROM cooperatives WHERE name = ? AND province_id = ? AND id <> ? AND status = 'active'");
+                    $duplicate->execute([$name, $oldOrganization['province_id'], $organizationId]);
+                    if ($duplicate->fetchColumn()) {
+                        throw new DomainException('มีหน่วยงานชื่อนี้ในจังหวัดเดียวกันแล้ว');
+                    }
                 }
                 $update = $db->prepare("UPDATE cooperatives SET code = ?, name = ?, organization_type = ?, registration_no = ?, district = ?, subdistrict = ?, address = ?, postal_code = ?, phone = ?, email = ?, profile_status = 'complete', profile_completed_at = COALESCE(profile_completed_at, UTC_TIMESTAMP()) WHERE id = ?");
                 $update->execute([$code, $name, $organizationType, $registrationNo ?: null, $district, $subdistrict ?: null, $address, $postalCode ?: null, $phone, $email, $organizationId]);
@@ -131,6 +135,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $db->commit();
                 $_SESSION['registry_notice'] = 'แก้ไขข้อมูลหน่วยงานเรียบร้อยแล้ว';
                 header('Location: dashboard.php?page=registry&view=' . $organizationId, true, 303);
+                exit;
+            }
+            if ($operation === 'delete_organization') {
+                if (!$canManageRegistry) {
+                    throw new DomainException('คุณไม่มีสิทธิ์ลบหน่วยงาน');
+                }
+                $organizationId = filter_var(post_text('organization_id'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) ?: 0;
+                $removeOrganizationId = $organizationId;
+                require_once __DIR__ . '/registry-delete.php';
+                $result = registry_delete_organization($db, $currentUser, $organizationId, post_text('remove_confirmation'));
+                $_SESSION['registry_notice'] = 'ลบหน่วยงาน ' . $result['name'] . ' และข้อมูลที่ผูกอยู่เรียบร้อยแล้ว';
+                if ($result['files_failed'] > 0) {
+                    $_SESSION['registry_notice'] .= ' มีไฟล์ตกค้าง ' . number_format($result['files_failed']) . ' ไฟล์ กรุณาตรวจสอบสิทธิ์โฟลเดอร์จัดเก็บ';
+                }
+                header('Location: dashboard.php?page=registry', true, 303);
                 exit;
             }
             if ($operation === 'save_profile') {
@@ -272,9 +291,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             http_response_code(422);
             $registryError = $exception->getMessage();
-            if (isset($operation) && $operation === 'create_organization') {
+            if ($canManageRegistry && ($operation ?? '') === 'create_organization') {
                 $showOrganizationForm = true;
-            } elseif (isset($operation) && $operation === 'update_organization') {
+            } elseif ($canManageRegistry && ($operation ?? '') === 'update_organization') {
                 $showOrganizationEdit = true;
                 $editOrganizationId = (int) post_text('organization_id');
             }
@@ -288,6 +307,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $showOrganizationForm = $operation === 'create_organization';
                 $showOrganizationEdit = $operation === 'update_organization';
                 $editOrganizationId = (int) post_text('organization_id');
+            } elseif ($exception instanceof PDOException && ($operation ?? '') === 'delete_organization' && (int) ($exception->errorInfo[1] ?? 0) === 1451) {
+                http_response_code(409);
+                $registryError = 'พบข้อมูลที่อ้างอิงร่วมกับหน่วยงานอื่น ระบบยกเลิกการลบทั้งหมดแล้ว กรุณาตรวจสอบข้อมูลที่ผูกอยู่';
             } else {
                 throw $exception;
             }
@@ -311,7 +333,7 @@ if ($currentUser['role_code'] === 'cooperative_user') {
     $selectedOrganization = $query->fetch();
 } else {
     $parameters = [];
-    if (role_is_provincial($currentUser['role_code'])) {
+    if (role_has_province_wide_access($currentUser['role_code'])) {
         $where = 'c.province_id = ?';
         $parameters[] = (int) $currentUser['province_id'];
     } elseif ($currentUser['role_code'] === 'promotion_officer') {
@@ -323,7 +345,7 @@ if ($currentUser['role_code'] === 'cooperative_user') {
     $query = $db->prepare("SELECT c.*, p.name AS province_name, u.full_name AS officer_name FROM cooperatives c JOIN provinces p ON p.id = c.province_id LEFT JOIN organization_officer_assignments oa ON oa.cooperative_id = c.id AND oa.is_primary = 1 AND (oa.ends_on IS NULL OR oa.ends_on >= CURRENT_DATE()) LEFT JOIN users u ON u.id = oa.officer_user_id WHERE {$where} ORDER BY c.name");
     $query->execute($parameters);
     $registryRows = $query->fetchAll();
-    $viewId = $showOrganizationEdit ? $editOrganizationId : (isset($_GET['view']) && is_scalar($_GET['view']) ? (int) $_GET['view'] : 0);
+    $viewId = $showOrganizationEdit ? $editOrganizationId : ($removeOrganizationId ?: (isset($_GET['view']) && is_scalar($_GET['view']) ? (int) $_GET['view'] : 0));
     foreach ($registryRows as $row) {
         if ((int) $row['id'] === $viewId) {
             $selectedOrganization = $row;
@@ -336,3 +358,5 @@ if ($currentUser['role_code'] === 'cooperative_user') {
         $availableOfficers = $query->fetchAll();
     }
 }
+
+$showOrganizationRemoval = $canManageRegistry && $selectedOrganization && (int) $selectedOrganization['id'] === $removeOrganizationId;

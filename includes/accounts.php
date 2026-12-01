@@ -71,12 +71,23 @@ function random_initial_password(int $length = 8): string
     return implode('', $characters);
 }
 
-function request_roles(): array
+function request_roles(?string $organizationType = null): array
 {
-    return [
+    $roles = [
         'cooperative_user' => 'สหกรณ์ / กลุ่มเกษตรกร',
         'provincial_officer' => 'เจ้าหน้าที่จังหวัด',
+        'promotion_director' => 'ผอ. กลุ่มส่งเสริม',
     ];
+    if ($organizationType === null) {
+        return $roles;
+    }
+    if ($organizationType === 'provincial_office') {
+        unset($roles['cooperative_user']);
+        return $roles;
+    }
+    return in_array($organizationType, ['cooperative', 'farmer_group'], true)
+        ? ['cooperative_user' => $roles['cooperative_user']]
+        : [];
 }
 
 function organization_type_labels(): array
@@ -93,15 +104,34 @@ function assignable_roles(): array
     return [
         'cooperative_user' => 'สหกรณ์ / กลุ่มเกษตรกร',
         'promotion_officer' => 'เจ้าหน้าที่ส่งเสริม',
+        'promotion_director' => 'ผอ. กลุ่มส่งเสริม',
         'provincial_director' => 'สหกรณ์จังหวัด',
         'provincial_officer' => 'เจ้าหน้าที่จังหวัด',
         'central_officer' => 'เจ้าหน้าที่ส่วนกลาง',
     ];
 }
 
+function assignable_role_scope(string $roleCode): ?string
+{
+    $scopes = [
+        'cooperative_user' => 'cooperative',
+        'promotion_officer' => 'province',
+        'promotion_director' => 'province',
+        'provincial_director' => 'province',
+        'provincial_officer' => 'province',
+        'central_officer' => 'all',
+    ];
+    return $scopes[$roleCode] ?? null;
+}
+
 function role_is_provincial(string $roleCode): bool
 {
     return in_array($roleCode, ['provincial_officer', 'provincial_director'], true);
+}
+
+function role_has_province_wide_access(string $roleCode): bool
+{
+    return role_is_provincial($roleCode) || $roleCode === 'promotion_director';
 }
 
 function auth_limit(PDO $db, string $purpose, string $address, int $maximum, int $seconds): bool
@@ -120,7 +150,7 @@ function register_account(PDO $db, array $values, string $password): int
     $db->beginTransaction();
     try {
         $role = $db->query("SELECT id FROM roles WHERE code = 'applicant' AND data_scope = 'none' AND is_active = 1")->fetchColumn();
-        if (!$role || !array_key_exists($values['requested_role'], request_roles())) {
+        if (!$role || !array_key_exists($values['requested_role'], request_roles($values['organization_type']))) {
             throw new RuntimeException('Registration is unavailable.');
         }
         $query = $db->prepare("INSERT INTO users (username, password_hash, full_name, role_id, data_scope, status, must_change_password, password_changed_at) VALUES (?, ?, ?, ?, 'none', 'pending', 0, UTC_TIMESTAMP())");
@@ -255,8 +285,7 @@ function review_registration(PDO $db, int $actorId, int $userId, string $decisio
             $query = $db->prepare('SELECT id, data_scope FROM roles WHERE code = ? AND is_active = 1');
             $query->execute([$roleCode]);
             $role = $query->fetch();
-            $expectedScope = ['central_officer' => 'all', 'provincial_director' => 'province', 'provincial_officer' => 'province', 'promotion_officer' => 'province', 'cooperative_user' => 'cooperative'];
-            if (!$role || $role['data_scope'] !== $expectedScope[$roleCode] || ($role['data_scope'] === 'all' && ($province !== null || $cooperative !== null)) || ($role['data_scope'] === 'province' && (!$province || $cooperative !== null)) || ($role['data_scope'] === 'cooperative' && (!$province || !$cooperative))) {
+            if (!$role || $role['data_scope'] !== assignable_role_scope($roleCode) || ($role['data_scope'] === 'all' && ($province !== null || $cooperative !== null)) || ($role['data_scope'] === 'province' && (!$province || $cooperative !== null)) || ($role['data_scope'] === 'cooperative' && (!$province || !$cooperative))) {
                 if (!($role && $role['data_scope'] === 'cooperative' && $province && $createOrganization && $cooperative === null)) {
                     throw new DomainException('กรุณากำหนดจังหวัดและหน่วยงานให้ตรงกับบทบาท');
                 }
@@ -351,8 +380,7 @@ function create_managed_account(PDO $db, int $actorId, array $values, string $pa
         $roleQuery = $db->prepare('SELECT id, data_scope FROM roles WHERE code = ? AND is_active = 1');
         $roleQuery->execute([$roleCode]);
         $role = $roleQuery->fetch();
-        $expectedScopes = ['central_officer' => 'all', 'provincial_director' => 'province', 'provincial_officer' => 'province', 'promotion_officer' => 'province', 'cooperative_user' => 'cooperative'];
-        if (!$role || $role['data_scope'] !== $expectedScopes[$roleCode]) {
+        if (!$role || $role['data_scope'] !== assignable_role_scope($roleCode)) {
             throw new DomainException('ขอบเขตของบทบาทไม่ถูกต้อง');
         }
 
@@ -436,8 +464,7 @@ function update_managed_account(PDO $db, int $actorId, int $userId, array $value
         $roleQuery = $db->prepare('SELECT id, data_scope FROM roles WHERE code = ? AND is_active = 1');
         $roleQuery->execute([$roleCode]);
         $role = $roleQuery->fetch();
-        $expectedScopes = ['central_officer' => 'all', 'provincial_director' => 'province', 'provincial_officer' => 'province', 'promotion_officer' => 'province', 'cooperative_user' => 'cooperative'];
-        if (!$role || $role['data_scope'] !== $expectedScopes[$roleCode]) {
+        if (!$role || $role['data_scope'] !== assignable_role_scope($roleCode)) {
             throw new DomainException('ขอบเขตของบทบาทไม่ถูกต้อง');
         }
         if ($role['data_scope'] === 'all') {

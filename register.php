@@ -4,7 +4,7 @@ require_once __DIR__ . '/includes/accounts.php';
 header('Cache-Control: no-store');
 $pageTitle = 'สมัครสมาชิก';
 $isAuthPage = true;
-$values = ['full_name' => '', 'username' => '', 'organization' => '', 'organization_type' => '', 'requested_role' => 'cooperative_user'];
+$values = ['full_name' => '', 'username' => '', 'organization' => '', 'organization_type' => '', 'requested_role' => 'provincial_officer'];
 $errors = [];
 $formError = '';
 
@@ -12,9 +12,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     foreach ($values as $key => $default) {
         $values[$key] = post_text($key);
     }
-    $values['requested_role'] = $values['organization_type'] === 'provincial_office'
-        ? 'provincial_officer'
-        : 'cooperative_user';
+    $isProvincialOffice = $values['organization_type'] === 'provincial_office';
+    if (!$isProvincialOffice) {
+        $values['requested_role'] = 'cooperative_user';
+    } elseif ($values['requested_role'] === '') {
+        $values['requested_role'] = 'provincial_officer';
+    }
     $password = post_password();
     if (!csrf_valid($_POST['csrf_token'] ?? null)) {
         http_response_code(403);
@@ -28,7 +31,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (!preg_match('/\A[A-Za-z0-9][A-Za-z0-9._-]{3,49}\z/', $values['username'])) {
             $errors['username'] = 'ใช้ภาษาอังกฤษ ตัวเลข . _ หรือ - จำนวน 4–50 ตัว';
         }
-        if (!array_key_exists($values['requested_role'], request_roles())) {
+        if ($isProvincialOffice && !array_key_exists($values['requested_role'], request_roles('provincial_office'))) {
             $errors['requested_role'] = 'กรุณาเลือกประเภทผู้ใช้งาน';
         }
         if (!array_key_exists($values['organization_type'], organization_type_labels())) {
@@ -135,6 +138,16 @@ require __DIR__ . '/header.php';
                   <?= e($label) ?></option>
                 <?php endforeach; ?></select><?php if (isset($errors['organization_type'])): ?><p
                 class="auth-field-error" role="alert"><?= e($errors['organization_type']) ?></p><?php endif; ?></div>
+            <div class="auth-field" id="provincialRegistrationRoleField">
+              <label class="form-label" for="provincialRegistrationRole">ประเภทผู้ใช้งานสำหรับสำนักงานสหกรณ์จังหวัด</label>
+              <select class="form-select<?= isset($errors['requested_role']) ? ' is-invalid' : '' ?>"
+                name="requested_role" id="provincialRegistrationRole"<?= isset($errors['requested_role']) ? ' aria-invalid="true" aria-describedby="error-requested_role"' : '' ?>>
+                <?php foreach (request_roles('provincial_office') as $code => $label): ?>
+                  <option value="<?= e($code) ?>"<?= $values['requested_role'] === $code ? ' selected' : '' ?>><?= e($label) ?></option>
+                <?php endforeach; ?>
+              </select>
+              <?php if (isset($errors['requested_role'])): ?><p class="auth-field-error" id="error-requested_role"><?= e($errors['requested_role']) ?></p><?php endif; ?>
+            </div>
             <div class="registration-grid">
               <?php foreach (['password' => 'รหัสผ่าน', 'password_confirmation' => 'ยืนยันรหัสผ่าน'] as $key => $label): ?>
               <div class="auth-field"><label class="form-label" for="register-<?= e($key) ?>"><?= e($label) ?></label>
@@ -162,7 +175,7 @@ require __DIR__ . '/header.php';
 </div>
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/js/bootstrap.bundle.min.js"
   integrity="sha384-FKyoEForCGlyvwx9Hj09JcYn3nv7wiPVlz7YYwJrWVcXK/BmnVDxM+D2scQbITxI" crossorigin="anonymous"></script>
-<script src="assets/js/app.js?v=8"></script>
+<script src="assets/js/app.js?v=15"></script>
 </body>
 
 </html>

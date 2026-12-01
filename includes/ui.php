@@ -9,7 +9,7 @@ function workspace_page_definitions(): array
 {
     return [
         'dashboard' => ['title' => 'แดชบอร์ด', 'description' => 'สรุปงานและรายการที่คุณควรดำเนินการ', 'icon' => 'dashboard', 'permission' => 'dashboard.view'],
-        'executive' => ['title' => 'ภาพรวมผู้บริหาร', 'description' => 'ติดตามสถานะคำขอและสัญญาเงินกู้ทั้งจังหวัด', 'icon' => 'chart', 'permission' => 'loans.view', 'provincial_director_only' => true],
+        'executive' => ['title' => 'ภาพรวมผู้บริหาร', 'description' => 'ติดตามสถานะคำขอและสัญญาเงินกู้', 'icon' => 'chart', 'permission' => 'loans.view', 'provincial_director_only' => true],
         'registry' => ['title' => 'ทะเบียนสหกรณ์', 'description' => 'ค้นหาข้อมูลสหกรณ์และพื้นที่รับผิดชอบ', 'icon' => 'building', 'permission' => 'cooperatives.view'],
         'loans' => ['title' => 'ทะเบียนเงินกู้', 'description' => 'ติดตามคำขอกู้และผลการพิจารณาในที่เดียว', 'icon' => 'document', 'permission' => 'loans.view'],
         'loan-documents' => ['title' => 'เอกสารคำขอกู้', 'description' => 'อัปโหลด แก้ไข และตรวจเอกสารคำขอกู้แยกจากข้อมูลคำขอ', 'icon' => 'folder', 'permission' => 'loans.view'],
@@ -20,6 +20,18 @@ function workspace_page_definitions(): array
         'users' => ['title' => 'ผู้ใช้งานและสิทธิ์', 'description' => 'ค้นหาบัญชี จัดการสิทธิ์ และตรวจคำขอสมัครสมาชิก', 'icon' => 'users', 'permission' => 'users.manage'],
         'notifications' => ['title' => 'งานและการแจ้งเตือน', 'description' => 'ติดตามงานที่ต้องดำเนินการ กำหนดเวลา และข่าวสารของคุณ', 'icon' => 'bell', 'permission' => 'notifications.view', 'hidden' => true],
     ];
+}
+
+function workspace_page_can_access(array $user, array $page): bool
+{
+    if (account_is_admin($user)) {
+        return true;
+    }
+    if (!empty($page['provincial_director_only']) && $user['role_code'] !== 'provincial_director') {
+        return false;
+    }
+
+    return $page['permission'] === null || account_can($user, $page['permission']);
 }
 
 function app_icon($name)

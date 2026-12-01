@@ -1,7 +1,7 @@
 <section class="executive-intro" aria-labelledby="executiveOverviewTitle">
   <div>
-    <p class="eyebrow">สำหรับผู้บริหารสหกรณ์จังหวัด</p>
-    <h2 id="executiveOverviewTitle">ภาพรวมการให้เงินกู้ทั้งจังหวัด</h2>
+    <p class="eyebrow"><?= $executiveDashboard['all_provinces'] ? 'สำหรับผู้ดูแลระบบ' : 'สำหรับผู้บริหารสหกรณ์จังหวัด' ?></p>
+    <h2 id="executiveOverviewTitle"><?= $executiveDashboard['all_provinces'] ? 'ภาพรวมการให้เงินกู้ทุกจังหวัด' : 'ภาพรวมการให้เงินกู้ทั้งจังหวัด' ?></h2>
     <p>ติดตามผลอนุมัติ สถานะสัญญา และรายการที่ต้องผลักดันต่อได้จากหน้าเดียว</p>
   </div>
   <span class="executive-intro-mark" aria-hidden="true"><?= app_icon('chart') ?></span>
@@ -43,7 +43,7 @@
 <section class="surface executive-recent-section" aria-labelledby="executiveRecentTitle">
   <div class="surface-heading"><div><h2 id="executiveRecentTitle">คำขอและสัญญาที่ต้องติดตาม</h2><p>เรียงรายการรอพิจารณาและรายการที่ยังมีขั้นตอนค้างอยู่ก่อน</p></div><a class="text-link" href="dashboard.php?page=loans">ดูทั้งหมด <?= app_icon('arrow') ?></a></div>
   <?php if (!$executiveDashboard['recent']): ?>
-  <div class="empty-state compact-empty-state"><?= app_icon('document') ?><h2>ยังไม่มีรายการเงินกู้</h2><p>เมื่อมีคำขอในจังหวัด รายการจะแสดงที่นี่</p></div>
+  <div class="empty-state compact-empty-state"><?= app_icon('document') ?><h2>ยังไม่มีรายการเงินกู้</h2><p>เมื่อมีคำขอ รายการจะแสดงที่นี่</p></div>
   <?php else: ?>
   <table class="table records-table executive-records-table mb-0" aria-labelledby="executiveRecentTitle">
     <thead>

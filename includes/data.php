@@ -30,39 +30,42 @@ function public_dashboard_month_label(string $monthKey): string
     return $date ? $monthNames[(int) $date->format('n')] : $monthKey;
 }
 
-function load_public_dashboard_data(PDO $db, bool $includeRecentLoans = false): array
+function load_public_dashboard_data(PDO $db, bool $includeRecentLoans = false, ?array $user = null): array
 {
+    $visibility = loan_visibility_scope($user);
+    $visibleLoans = 'FROM loan_applications a LEFT JOIN loan_contracts lc ON lc.loan_application_id = a.id';
+    $loanContract = 'JOIN loan_contracts lc ON lc.id = x.contract_id LEFT JOIN loan_applications a ON a.id = lc.loan_application_id';
     $cooperativeCount = (int) public_dashboard_value(
         $db,
         "SELECT COUNT(*) FROM cooperatives WHERE status = 'active'"
     );
     $approvedAmount = (float) public_dashboard_value(
         $db,
-        "SELECT COALESCE(SUM(COALESCE(approved_amount, requested_amount)), 0) FROM loan_applications WHERE status = 'approved'"
+        "SELECT COALESCE(SUM(COALESCE(a.approved_amount, a.requested_amount)), 0) {$visibleLoans} WHERE a.status = 'approved' AND {$visibility}"
     );
     $approvedRequests = (int) public_dashboard_value(
         $db,
-        "SELECT COUNT(*) FROM loan_applications WHERE status = 'approved'"
+        "SELECT COUNT(*) {$visibleLoans} WHERE a.status = 'approved' AND {$visibility}"
     );
     $pendingRequests = (int) public_dashboard_value(
         $db,
-        "SELECT COUNT(*) FROM loan_applications WHERE status IN ('submitted', 'promotion_review', 'revision_requested', 'province_review')"
+        "SELECT COUNT(*) {$visibleLoans} WHERE a.status IN ('submitted', 'promotion_review', 'revision_requested', 'province_review') AND {$visibility}"
     );
     $principalPaid = (float) public_dashboard_value(
         $db,
-        'SELECT COALESCE(SUM(principal_amount), 0) FROM repayments WHERE voided_at IS NULL'
+        "SELECT COALESCE(SUM(x.principal_amount), 0) FROM repayments x {$loanContract} WHERE x.voided_at IS NULL AND {$visibility}"
     );
     $overdue = (int) public_dashboard_value(
         $db,
-        "SELECT COUNT(DISTINCT contract_id) FROM repayment_schedules WHERE due_date < CURRENT_DATE() AND status IN ('scheduled', 'partial', 'overdue')"
+        "SELECT COUNT(DISTINCT x.contract_id) FROM repayment_schedules x {$loanContract} WHERE x.due_date < CURRENT_DATE() AND x.status IN ('scheduled', 'partial', 'overdue') AND {$visibility}"
     );
     $dueSoon = (int) public_dashboard_value(
         $db,
-        "SELECT COUNT(DISTINCT contract_id) FROM repayment_schedules WHERE due_date BETWEEN CURRENT_DATE() AND DATE_ADD(CURRENT_DATE(), INTERVAL 30 DAY) AND status IN ('scheduled', 'partial')"
+        "SELECT COUNT(DISTINCT x.contract_id) FROM repayment_schedules x {$loanContract} WHERE x.due_date BETWEEN CURRENT_DATE() AND DATE_ADD(CURRENT_DATE(), INTERVAL 30 DAY) AND x.status IN ('scheduled', 'partial') AND {$visibility}"
     );
     $waitingDocuments = (int) public_dashboard_value(
         $db,
-        "SELECT COUNT(*) FROM loan_applications a WHERE a.status IN ('draft', 'submitted', 'promotion_review', 'revision_requested') AND (a.status = 'revision_requested' OR EXISTS (SELECT 1 FROM loan_documents d WHERE d.loan_application_id = a.id AND d.status = 'needs_revision' AND NOT EXISTS (SELECT 1 FROM loan_documents newer WHERE newer.replaces_document_id = d.id)))"
+        "SELECT COUNT(*) {$visibleLoans} WHERE a.status IN ('draft', 'submitted', 'promotion_review', 'revision_requested') AND {$visibility} AND (a.status = 'revision_requested' OR EXISTS (SELECT 1 FROM loan_documents d WHERE d.loan_application_id = a.id AND d.status = 'needs_revision' AND NOT EXISTS (SELECT 1 FROM loan_documents newer WHERE newer.replaces_document_id = d.id)))"
     );
 
     $currentMonth = new DateTimeImmutable('first day of this month 00:00:00');
@@ -74,7 +77,7 @@ function load_public_dashboard_data(PDO $db, bool $includeRecentLoans = false): 
     $receivedByMonth = array_fill_keys($monthKeys, 0.0);
     $periodStart = $monthKeys[0] . '-01 00:00:00';
 
-    $query = $db->prepare("SELECT DATE_FORMAT(approved_at, '%Y-%m') AS month_key, COALESCE(SUM(COALESCE(approved_amount, requested_amount)), 0) AS total FROM loan_applications WHERE status = 'approved' AND approved_at >= ? GROUP BY DATE_FORMAT(approved_at, '%Y-%m')");
+    $query = $db->prepare("SELECT DATE_FORMAT(a.approved_at, '%Y-%m') AS month_key, COALESCE(SUM(COALESCE(a.approved_amount, a.requested_amount)), 0) AS total {$visibleLoans} WHERE a.status = 'approved' AND a.approved_at >= ? AND {$visibility} GROUP BY month_key");
     $query->execute([$periodStart]);
     foreach ($query->fetchAll() as $row) {
         if (array_key_exists($row['month_key'], $approvedByMonth)) {
@@ -82,7 +85,7 @@ function load_public_dashboard_data(PDO $db, bool $includeRecentLoans = false): 
         }
     }
 
-    $query = $db->prepare("SELECT DATE_FORMAT(paid_at, '%Y-%m') AS month_key, COALESCE(SUM(principal_amount), 0) AS total FROM repayments WHERE paid_at >= ? AND voided_at IS NULL GROUP BY DATE_FORMAT(paid_at, '%Y-%m')");
+    $query = $db->prepare("SELECT DATE_FORMAT(x.paid_at, '%Y-%m') AS month_key, COALESCE(SUM(x.principal_amount), 0) AS total FROM repayments x {$loanContract} WHERE x.paid_at >= ? AND x.voided_at IS NULL AND {$visibility} GROUP BY month_key");
     $query->execute([$periodStart]);
     foreach ($query->fetchAll() as $row) {
         if (array_key_exists($row['month_key'], $receivedByMonth)) {
@@ -98,12 +101,24 @@ function load_public_dashboard_data(PDO $db, bool $includeRecentLoans = false): 
         SUM(a.status = 'approved' AND lc.status IN ('completed', 'closed')) AS completed_count,
         SUM(a.status = 'cancelled' OR lc.status = 'cancelled') AS cancelled_count,
         SUM(a.status = 'rejected') AS rejected_count
-        FROM loan_applications a
-        LEFT JOIN loan_contracts lc ON lc.loan_application_id = a.id")->fetch() ?: [];
+        {$visibleLoans} WHERE {$visibility}")->fetch() ?: [];
+
+    $statusLabels = [
+        'draft_count' => 'ฉบับร่าง',
+        'pending_count' => 'เสนอขออนุมัติ',
+        'revision_count' => 'ส่งกลับแก้ไข',
+        'approved_count' => 'อนุมัติ',
+        'completed_count' => 'เสร็จสิ้น',
+        'cancelled_count' => 'ยกเลิก',
+        'rejected_count' => 'ไม่อนุมัติ',
+    ];
+    if ($user === null || !account_is_admin($user)) {
+        unset($statusLabels['cancelled_count']);
+    }
 
     $recentLoans = [];
     if ($includeRecentLoans) {
-        $query = $db->query("SELECT a.application_no, a.requested_amount, a.status, a.created_at, c.name AS organization_name, lc.status AS contract_status FROM loan_applications a JOIN cooperatives c ON c.id = a.cooperative_id LEFT JOIN loan_contracts lc ON lc.loan_application_id = a.id ORDER BY a.created_at DESC, a.id DESC LIMIT 4");
+        $query = $db->query("SELECT a.application_no, a.requested_amount, a.status, a.created_at, c.name AS organization_name, lc.status AS contract_status {$visibleLoans} JOIN cooperatives c ON c.id = a.cooperative_id WHERE {$visibility} ORDER BY a.created_at DESC, a.id DESC LIMIT 4");
         foreach ($query->fetchAll() as $row) {
             $lifecycle = loan_lifecycle_status($row['status'], $row['contract_status']);
             $recentLoans[] = [
@@ -133,16 +148,8 @@ function load_public_dashboard_data(PDO $db, bool $includeRecentLoans = false): 
             'received' => array_values($receivedByMonth),
         ],
         'request_status' => [
-            'labels' => ['ฉบับร่าง', 'เสนอขออนุมัติ', 'ส่งกลับแก้ไข', 'อนุมัติ', 'เสร็จสิ้น', 'ยกเลิก', 'ไม่อนุมัติ'],
-            'values' => [
-                (int) ($statusCounts['draft_count'] ?? 0),
-                (int) ($statusCounts['pending_count'] ?? 0),
-                (int) ($statusCounts['revision_count'] ?? 0),
-                (int) ($statusCounts['approved_count'] ?? 0),
-                (int) ($statusCounts['completed_count'] ?? 0),
-                (int) ($statusCounts['cancelled_count'] ?? 0),
-                (int) ($statusCounts['rejected_count'] ?? 0),
-            ],
+            'labels' => array_values($statusLabels),
+            'values' => array_map(static fn ($key) => (int) ($statusCounts[$key] ?? 0), array_keys($statusLabels)),
         ],
         'recent_loans' => $recentLoans,
     ];

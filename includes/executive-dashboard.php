@@ -45,21 +45,26 @@ function executive_dashboard_pending_contract_statuses(): array
 
 function load_executive_dashboard(PDO $db, array $user): array
 {
-    if (($user['role_code'] ?? '') !== 'provincial_director' || !account_can($user, 'loans.view')) {
-        throw new DomainException('หน้านี้สำหรับผู้บริหารสหกรณ์จังหวัดเท่านั้น');
+    $isAdmin = account_is_admin($user);
+    if (!$isAdmin && ($user['role_code'] !== 'provincial_director' || !account_can($user, 'loans.view'))) {
+        throw new DomainException('หน้านี้สำหรับผู้บริหารสหกรณ์จังหวัดและผู้ดูแลระบบ');
     }
     $provinceId = (int) ($user['province_id'] ?? 0);
-    if ($provinceId < 1) {
+    if (!$isAdmin && $provinceId < 1) {
         throw new DomainException('ไม่พบพื้นที่รับผิดชอบของบัญชีผู้บริหาร');
     }
+    $provinceScope = $isAdmin ? '1 = 1' : 'c.province_id = ?';
+    $parameters = $isAdmin ? [] : [$provinceId];
+    $visibility = loan_visibility_scope($user);
 
     $applicationSummary = $db->prepare("SELECT a.status, COUNT(*) AS item_count,
         COALESCE(SUM(COALESCE(a.approved_amount, a.requested_amount)), 0) AS total_amount
         FROM loan_applications a
         JOIN cooperatives c ON c.id = a.cooperative_id
-        WHERE c.province_id = ?
+        LEFT JOIN loan_contracts lc ON lc.loan_application_id = a.id
+        WHERE {$provinceScope} AND {$visibility}
         GROUP BY a.status");
-    $applicationSummary->execute([$provinceId]);
+    $applicationSummary->execute($parameters);
     $byApplicationStatus = [];
     foreach ($applicationSummary->fetchAll() as $row) {
         $byApplicationStatus[(string) $row['status']] = [
@@ -72,9 +77,10 @@ function load_executive_dashboard(PDO $db, array $user): array
     $contractSummary = $db->prepare("SELECT lc.status, COUNT(*) AS item_count
         FROM loan_contracts lc
         JOIN cooperatives c ON c.id = lc.cooperative_id
-        WHERE c.province_id = ?
+        LEFT JOIN loan_applications a ON a.id = lc.loan_application_id
+        WHERE {$provinceScope} AND {$visibility}
         GROUP BY lc.status");
-    $contractSummary->execute([$provinceId]);
+    $contractSummary->execute($parameters);
     $contractCounts = [];
     foreach ($contractSummary->fetchAll() as $row) {
         $contractCounts[(string) $row['status']] = (int) $row['item_count'];
@@ -106,11 +112,11 @@ function load_executive_dashboard(PDO $db, array $user): array
         JOIN cooperatives c ON c.id = a.cooperative_id
         LEFT JOIN users officer ON officer.id = a.assigned_officer_id
         LEFT JOIN loan_contracts lc ON lc.loan_application_id = a.id
-        WHERE c.province_id = ?
+        WHERE {$provinceScope} AND {$visibility}
         ORDER BY FIELD(a.status, 'province_review', 'revision_requested', 'promotion_review', 'submitted', 'draft', 'approved', 'rejected', 'cancelled'),
             a.updated_at DESC, a.id DESC
         LIMIT 30");
-    $rows->execute([$provinceId]);
+    $rows->execute($parameters);
     $recent = $rows->fetchAll();
     foreach ($recent as &$row) {
         $row['stage'] = executive_dashboard_stage($row);
@@ -118,6 +124,7 @@ function load_executive_dashboard(PDO $db, array $user): array
     unset($row);
 
     return [
+        'all_provinces' => $isAdmin,
         'stats' => [
             ['label' => 'อนุมัติแล้ว', 'value' => $byApplicationStatus['approved']['count'] ?? 0, 'unit' => 'คำขอ', 'note' => 'วงเงิน ' . number_format($byApplicationStatus['approved']['amount'] ?? 0, 2) . ' บาท', 'icon' => 'check', 'tone' => 'green'],
             ['label' => 'รอผู้บริหารพิจารณา', 'value' => $byApplicationStatus['province_review']['count'] ?? 0, 'unit' => 'คำขอ', 'note' => 'ส่งต่อจากเจ้าหน้าที่ส่งเสริมแล้ว', 'icon' => 'alert', 'tone' => 'amber'],

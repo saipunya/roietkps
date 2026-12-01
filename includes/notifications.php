@@ -1,5 +1,7 @@
 <?php
 
+require_once __DIR__ . '/loan-status.php';
+
 /**
  * In-app notifications and workflow tasks.
  * All timestamps are stored in UTC, consistently with the account workflow.
@@ -75,6 +77,26 @@ function notification_provincial_user_ids(PDO $db, int $provinceId): array
     )));
 }
 
+function tracking_entity_source(?string $entityType): ?string
+{
+    $sources = [
+        'cooperative' => 'cooperatives',
+        'user' => 'users',
+        'organization_document' => 'organization_documents',
+        'loan_application' => 'loan_applications',
+        'loan_document' => 'loan_documents',
+        'loan_review' => 'loan_reviews',
+        'loan_message' => 'loan_messages',
+        'loan_contract' => 'loan_contracts',
+        'loan_contract_document' => 'loan_contract_documents',
+        'loan_post_approval_document' => 'loan_post_approval_documents',
+        'repayment_schedule' => 'repayment_schedules',
+        'repayment' => 'repayments',
+        'contract_follow_up' => 'contract_follow_ups',
+    ];
+    return $sources[$entityType] ?? null;
+}
+
 function notification_create(
     PDO $db,
     int $userId,
@@ -85,14 +107,15 @@ function notification_create(
     string $actionUrl,
     string $dedupSource,
     ?string $entityType = null,
-    ?int $entityId = null
+    ?int $entityId = null,
+    ?int $workflowTaskId = null
 ): bool {
     if (!notification_schema_ready($db) || $userId < 1) {
         return false;
     }
     $priority = in_array($priority, ['normal', 'warning', 'urgent'], true) ? $priority : 'normal';
-    $query = $db->prepare('INSERT IGNORE INTO notifications (user_id, category, entity_type, entity_id, title, message, priority, action_url, dedup_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
-    $query->execute([
+    $actionUrl = notification_safe_action_url($actionUrl);
+    $values = [
         $userId,
         mb_substr($category, 0, 80, 'UTF-8'),
         $entityType === null ? null : mb_substr($entityType, 0, 80, 'UTF-8'),
@@ -100,14 +123,29 @@ function notification_create(
         mb_substr($title, 0, 200, 'UTF-8'),
         mb_substr($message, 0, 1000, 'UTF-8'),
         $priority,
-        notification_safe_action_url($actionUrl),
+        $actionUrl,
         hash('sha256', $dedupSource),
-    ]);
+    ];
+    // A reminder can outlive its source in a cron worker's fetched rows.
+    $source = tracking_entity_source($entityType);
+    $insertValues = 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)';
+    if ($workflowTaskId !== null) {
+        $insertValues = "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? FROM workflow_tasks
+            WHERE id = ? AND action_url = ? AND status IN ('open', 'in_progress') LOCK IN SHARE MODE";
+        $values[] = $workflowTaskId;
+        $values[] = $actionUrl;
+    } elseif ($source !== null) {
+        $insertValues = "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? FROM {$source} WHERE id = ? LOCK IN SHARE MODE";
+        $values[] = $entityId;
+    }
+    $query = $db->prepare('INSERT IGNORE INTO notifications (user_id, category, entity_type, entity_id, title, message, priority, action_url, dedup_key) ' . $insertValues);
+    $query->execute($values);
     if ($query->rowCount() === 0) {
         return false;
     }
     $notificationId = (int) $db->lastInsertId();
-    $delivery = $db->prepare("INSERT INTO notification_deliveries (notification_id, channel, status, attempt_count, last_attempt_at, delivered_at) VALUES (?, 'in_app', 'sent', 1, UTC_TIMESTAMP(), UTC_TIMESTAMP())");
+    $delivery = $db->prepare("INSERT INTO notification_deliveries (notification_id, channel, status, attempt_count, last_attempt_at, delivered_at)
+        SELECT id, 'in_app', 'sent', 1, UTC_TIMESTAMP(), UTC_TIMESTAMP() FROM notifications WHERE id = ? LOCK IN SHARE MODE");
     $delivery->execute([$notificationId]);
     return true;
 }
@@ -137,8 +175,7 @@ function workflow_task_upsert(PDO $db, array $task): int
     $sourceKey = hash('sha256', (string) $task['source_key']);
     $priorityValue = $task['priority'] ?? 'normal';
     $priority = in_array($priorityValue, ['normal', 'warning', 'urgent'], true) ? $priorityValue : 'normal';
-    $query = $db->prepare("INSERT INTO workflow_tasks (task_type, entity_type, entity_id, cooperative_id, province_id, assigned_user_id, title, description, priority, status, due_at, action_url, source_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?) ON DUPLICATE KEY UPDATE title = VALUES(title), description = VALUES(description), priority = IF(status IN ('completed', 'cancelled'), priority, VALUES(priority)), due_at = IF(status IN ('completed', 'cancelled'), due_at, VALUES(due_at)), action_url = VALUES(action_url)");
-    $query->execute([
+    $values = [
         $task['task_type'],
         $task['entity_type'],
         (int) $task['entity_id'],
@@ -151,7 +188,20 @@ function workflow_task_upsert(PDO $db, array $task): int
         $task['due_at'] ?? null,
         notification_safe_action_url((string) $task['action_url']),
         $sourceKey,
-    ]);
+    ];
+    $source = tracking_entity_source($task['entity_type']);
+    $insertValues = "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?)";
+    if ($task['task_type'] === 'officer_assignment' && $task['entity_type'] === 'cooperative') {
+        $insertValues = "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ? FROM loan_applications
+            WHERE cooperative_id = ? AND assigned_officer_id IS NULL AND status IN ('submitted', 'promotion_review') LIMIT 1 LOCK IN SHARE MODE";
+        $values[] = (int) $task['entity_id'];
+    } elseif ($source !== null) {
+        $insertValues = "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ? FROM {$source} WHERE id = ? LOCK IN SHARE MODE";
+        $values[] = (int) $task['entity_id'];
+    }
+    $query = $db->prepare("INSERT INTO workflow_tasks (task_type, entity_type, entity_id, cooperative_id, province_id, assigned_user_id, title, description, priority, status, due_at, action_url, source_key) {$insertValues}
+        ON DUPLICATE KEY UPDATE title = VALUES(title), description = VALUES(description), priority = IF(workflow_tasks.status IN ('completed', 'cancelled'), workflow_tasks.priority, VALUES(priority)), due_at = IF(workflow_tasks.status IN ('completed', 'cancelled'), workflow_tasks.due_at, VALUES(due_at)), action_url = VALUES(action_url)");
+    $query->execute($values);
     $lookup = $db->prepare('SELECT id FROM workflow_tasks WHERE source_key = ?');
     $lookup->execute([$sourceKey]);
     return (int) $lookup->fetchColumn();
@@ -603,7 +653,7 @@ function tracking_create_due_reminders(PDO $db, int $userId): void
             $message = ($task['description'] ? $task['description'] . ' · ' : '') . 'งานจะครบกำหนดภายใน 1 วัน';
             $priority = 'warning';
         }
-        notification_create($db, $userId, 'task_due', $task['title'], $message, $priority, $task['action_url'], 'task:' . (int) $task['id'] . ':' . $bucket, $task['entity_type'], (int) $task['entity_id']);
+        notification_create($db, $userId, 'task_due', $task['title'], $message, $priority, $task['action_url'], 'task:' . (int) $task['id'] . ':' . $bucket, $task['entity_type'], (int) $task['entity_id'], (int) $task['id']);
     }
 }
 
@@ -618,26 +668,57 @@ function tracking_refresh_user(PDO $db, array $user): void
     $db->exec("UPDATE workflow_tasks wt JOIN repayment_schedules rs ON wt.entity_type = 'repayment_schedule' AND wt.entity_id = rs.id SET wt.status = 'completed', wt.completed_at = COALESCE(wt.completed_at, UTC_TIMESTAMP()) WHERE wt.status IN ('open', 'in_progress') AND rs.status IN ('paid', 'waived')");
 }
 
-function notification_menu_data(PDO $db, int $userId): array
+// Notification and workflow queries use n for the row containing the entity reference.
+function notification_visibility_scope(array $user): string
+{
+    if (account_is_admin($user)) {
+        return '1 = 1';
+    }
+    $visibility = loan_visibility_scope();
+    return "CASE WHEN n.entity_type IN ('loan_contract', 'repayment_schedule', 'repayment', 'contract_follow_up') THEN NOT EXISTS (
+        SELECT 1 FROM loan_contracts lc LEFT JOIN loan_applications a ON a.id = lc.loan_application_id
+        WHERE NOT ({$visibility}) AND lc.id = CASE n.entity_type
+            WHEN 'loan_contract' THEN n.entity_id
+            WHEN 'repayment_schedule' THEN (SELECT contract_id FROM repayment_schedules WHERE id = n.entity_id)
+            WHEN 'repayment' THEN (SELECT contract_id FROM repayments WHERE id = n.entity_id)
+            WHEN 'contract_follow_up' THEN (SELECT contract_id FROM contract_follow_ups WHERE id = n.entity_id)
+        END
+    ) ELSE NOT EXISTS (
+        SELECT 1 FROM loan_applications a LEFT JOIN loan_contracts lc ON lc.loan_application_id = a.id
+        WHERE NOT ({$visibility}) AND a.id = CASE n.entity_type
+            WHEN 'loan_application' THEN n.entity_id
+            WHEN 'loan_document' THEN (SELECT loan_application_id FROM loan_documents WHERE id = n.entity_id)
+            WHEN 'loan_review' THEN (SELECT loan_application_id FROM loan_reviews WHERE id = n.entity_id)
+            WHEN 'loan_message' THEN (SELECT loan_application_id FROM loan_messages WHERE id = n.entity_id)
+            WHEN 'cooperative' THEN CASE WHEN n.action_url REGEXP '^dashboard[.]php[?]page=loans&view=[0-9]+$'
+                THEN CAST(SUBSTRING_INDEX(n.action_url, '=', -1) AS UNSIGNED) END
+        END
+    ) END";
+}
+
+function notification_menu_data(PDO $db, array $user): array
 {
     if (!notification_schema_ready($db)) {
         return ['unread' => 0, 'items' => []];
     }
-    $count = $db->prepare('SELECT COUNT(*) FROM notifications WHERE user_id = ? AND read_at IS NULL');
+    $userId = (int) $user['id'];
+    $visibility = notification_visibility_scope($user);
+    $count = $db->prepare("SELECT COUNT(*) FROM notifications n WHERE user_id = ? AND read_at IS NULL AND {$visibility}");
     $count->execute([$userId]);
-    $query = $db->prepare('SELECT id, title, message, priority, created_at FROM notifications WHERE user_id = ? ORDER BY read_at IS NULL DESC, created_at DESC, id DESC LIMIT 5');
+    $query = $db->prepare("SELECT id, title, message, priority, created_at FROM notifications n WHERE user_id = ? AND {$visibility} ORDER BY read_at IS NULL DESC, created_at DESC, id DESC LIMIT 5");
     $query->execute([$userId]);
     return ['unread' => (int) $count->fetchColumn(), 'items' => $query->fetchAll()];
 }
 
-function notification_open_tasks(PDO $db, int $userId, int $limit = 20): array
+function notification_open_tasks(PDO $db, array $user, int $limit = 20): array
 {
     if (!notification_schema_ready($db)) {
         return [];
     }
     $limit = max(1, min(100, $limit));
-    $query = $db->prepare("SELECT *, CASE WHEN due_at IS NOT NULL AND due_at < UTC_TIMESTAMP() THEN 'overdue' WHEN due_at IS NOT NULL AND due_at <= DATE_ADD(UTC_TIMESTAMP(), INTERVAL 1 DAY) THEN 'due_soon' ELSE 'normal' END AS due_state FROM workflow_tasks WHERE assigned_user_id = ? AND status IN ('open', 'in_progress') ORDER BY CASE WHEN due_at IS NULL THEN 1 ELSE 0 END, due_at, FIELD(priority, 'urgent', 'warning', 'normal'), id LIMIT {$limit}");
-    $query->execute([$userId]);
+    $visibility = notification_visibility_scope($user);
+    $query = $db->prepare("SELECT n.*, CASE WHEN due_at IS NOT NULL AND due_at < UTC_TIMESTAMP() THEN 'overdue' WHEN due_at IS NOT NULL AND due_at <= DATE_ADD(UTC_TIMESTAMP(), INTERVAL 1 DAY) THEN 'due_soon' ELSE 'normal' END AS due_state FROM workflow_tasks n WHERE assigned_user_id = ? AND status IN ('open', 'in_progress') AND {$visibility} ORDER BY CASE WHEN due_at IS NULL THEN 1 ELSE 0 END, due_at, FIELD(priority, 'urgent', 'warning', 'normal'), id LIMIT {$limit}");
+    $query->execute([(int) $user['id']]);
     return $query->fetchAll();
 }
 

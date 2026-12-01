@@ -12,6 +12,18 @@
       button.setAttribute('aria-pressed', String(reveal));
     });
   });
+  const organizationType = document.getElementById('organizationType');
+  const provincialRegistrationRoleField = document.getElementById('provincialRegistrationRoleField');
+  if (organizationType && provincialRegistrationRoleField) {
+    const role = document.getElementById('provincialRegistrationRole');
+    function updateRegistrationRole() {
+      const isProvincialOffice = organizationType.value === 'provincial_office';
+      provincialRegistrationRoleField.hidden = !isProvincialOffice;
+      role.disabled = !isProvincialOffice;
+    }
+    organizationType.addEventListener('change', updateRegistrationRole);
+    updateRegistrationRole();
+  }
   const approvalRole = document.getElementById('approvalRole');
   if (approvalRole) {
     const province = document.getElementById('approvalProvince');

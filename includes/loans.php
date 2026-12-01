@@ -17,7 +17,7 @@ function loan_scope(array $user): array
     if ($user['role_code'] === 'cooperative_user') {
         return ['a.cooperative_id = ?', [(int) $user['cooperative_id']]];
     }
-    if (role_is_provincial($user['role_code'])) {
+    if (role_has_province_wide_access($user['role_code'])) {
         return ['c.province_id = ?', [(int) $user['province_id']]];
     }
     if ($user['role_code'] === 'promotion_officer') {
@@ -140,6 +140,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $operation = post_text('operation');
             if ($operation === 'post_loan_message') {
                 throw new DomainException('กรุณาส่งข้อความพร้อมเอกสารจากหน้าจัดการเอกสารของคำขอนี้');
+            }
+            if ($operation === 'delete_test_loan') {
+                require_once __DIR__ . '/loan-test-delete.php';
+                $applicationId = filter_var(post_text('application_id'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) ?: 0;
+                $result = loan_test_delete($db, $currentUser, $applicationId, post_text('delete_confirmation'), post_text('delete_reason'));
+                $_SESSION['loan_notice'] = 'ลบคำขอกู้ทดสอบ ' . $result['application_no'] . ' และข้อมูลที่เกี่ยวข้องแล้ว';
+                if ($result['failed'] > 0) {
+                    $_SESSION['loan_notice'] .= ' มีไฟล์ตกค้าง ' . number_format($result['failed']) . ' ไฟล์ กรุณาตรวจสอบสิทธิ์โฟลเดอร์จัดเก็บ';
+                }
+                header('Location: dashboard.php?page=loans', true, 303);
+                exit;
             }
             if ($operation === 'unlock_approved_application') {
                 if (!account_is_admin($currentUser) || !account_can($currentUser, 'records.unlock')) {
@@ -309,7 +320,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     post_text('cancellation_reason')
                 );
                 $_SESSION['loan_notice'] = 'ยกเลิกคำขอกู้แล้ว ระบบเก็บเหตุผลและประวัติการดำเนินการเรียบร้อย';
-                header('Location: dashboard.php?page=loans&view=' . $applicationId, true, 303);
+                header('Location: dashboard.php?page=loans' . ($adminLoanEditor ? '&view=' . $applicationId : ''), true, 303);
                 exit;
             }
 
@@ -611,6 +622,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 [$loanScopeSql, $loanScopeParameters] = loan_scope($currentUser);
+$loanScopeSql .= ' AND ' . loan_visibility_scope($currentUser);
 $showDraftDocuments = loan_document_can_view_drafts($currentUser);
 $visibleDocumentScope = $showDraftDocuments ? '' : ' AND d.is_draft = 0';
 $visibleSuccessorScope = $showDraftDocuments ? '' : ' AND newer.is_draft = 0';

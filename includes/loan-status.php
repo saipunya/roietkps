@@ -1,5 +1,13 @@
 <?php
 
+// Loan queries use a for the application and lc for its optional contract.
+function loan_visibility_scope(?array $user = null): string
+{
+    return $user !== null && account_is_admin($user)
+        ? '1 = 1'
+        : "(a.status IS NULL OR a.status <> 'cancelled') AND (lc.status IS NULL OR lc.status <> 'cancelled')";
+}
+
 function loan_lifecycle_status(string $applicationStatus, ?string $contractStatus = null): array
 {
     if ($applicationStatus === 'cancelled' || $contractStatus === 'cancelled') {

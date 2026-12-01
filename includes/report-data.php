@@ -1,5 +1,7 @@
 <?php
 
+require_once __DIR__ . '/loan-status.php';
+
 function load_report_counts(PDO $db, array $user): array
 {
     $organizationScope = '1 = 1';
@@ -7,7 +9,7 @@ function load_report_counts(PDO $db, array $user): array
     $organizationParameters = [];
     $loanParameters = [];
 
-    if (role_is_provincial($user['role_code'])) {
+    if (role_has_province_wide_access($user['role_code'])) {
         $organizationScope = $loanScope = 'c.province_id = ?';
         $organizationParameters = $loanParameters = [(int) $user['province_id']];
     } elseif ($user['role_code'] === 'promotion_officer') {
@@ -28,10 +30,12 @@ function load_report_counts(PDO $db, array $user): array
         $query->execute($parameters);
         return (int) $query->fetchColumn();
     };
+    $loanScope .= ' AND ' . loan_visibility_scope($user);
 
     return [
         'registry' => $count("SELECT COUNT(*) FROM cooperatives c WHERE {$organizationScope}", $organizationParameters),
-        'loans' => $count("SELECT COUNT(*) FROM loan_applications a JOIN cooperatives c ON c.id = a.cooperative_id WHERE {$loanScope}", $loanParameters),
-        'debt' => $count("SELECT COUNT(*) FROM loan_contracts lc JOIN loan_applications a ON a.id = lc.loan_application_id JOIN cooperatives c ON c.id = lc.cooperative_id WHERE lc.status IN ('active', 'completed', 'closed') AND {$loanScope}", $loanParameters),
+        'loans' => $count("SELECT COUNT(*) FROM loan_applications a JOIN cooperatives c ON c.id = a.cooperative_id
+            LEFT JOIN loan_contracts lc ON lc.loan_application_id = a.id WHERE {$loanScope}", $loanParameters),
+        'debt' => $count("SELECT COUNT(*) FROM loan_contracts lc LEFT JOIN loan_applications a ON a.id = lc.loan_application_id JOIN cooperatives c ON c.id = lc.cooperative_id WHERE lc.status IN ('active', 'completed', 'closed') AND {$loanScope}", $loanParameters),
     ];
 }

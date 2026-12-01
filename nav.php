@@ -18,13 +18,10 @@ $sidebarPages = $usesWorkspaceSidebar ? workspace_page_definitions() : $pages;
       <a class="sidebar-link<?= $homeIsActive ? ' active' : '' ?>" href="index.php"<?= $homeIsActive ? ' aria-current="page"' : '' ?>><?= app_icon('home') ?><span>หน้าแรก</span></a>
       <?php endif; ?>
       <?php foreach ($sidebarPages as $key => $item): ?>
-      <?php if (!empty($item['hidden'])) {
+      <?php if (!empty($item['hidden']) && (!$usesWorkspaceSidebar || !account_is_admin($currentUser))) {
           continue;
       } ?>
-      <?php if ($usesWorkspaceSidebar && !empty($item['provincial_director_only']) && ($currentUser['role_code'] ?? '') !== 'provincial_director') {
-          continue;
-      } ?>
-      <?php if ($usesWorkspaceSidebar && $item['permission'] !== null && !account_can($currentUser, $item['permission'])) {
+      <?php if ($usesWorkspaceSidebar && !workspace_page_can_access($currentUser, $item)) {
           continue;
       } ?>
       <?php

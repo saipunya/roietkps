@@ -2,10 +2,16 @@
 require_once __DIR__ . '/includes/accounts.php';
 require_once __DIR__ . '/includes/loan-documents.php';
 require_once __DIR__ . '/includes/loan-conversations.php';
+require_once __DIR__ . '/includes/loan-contract-documents.php';
 
 $currentUser = require_account();
-$downloadType = isset($_GET['post_approval']) ? 'post_approval'
-    : (isset($_GET['message_attachment']) ? 'message_attachment' : (isset($_GET['attachment']) ? 'attachment' : 'id'));
+$downloadType = 'id';
+foreach (['contract_document', 'post_approval', 'message_attachment', 'attachment'] as $type) {
+    if (isset($_GET[$type])) {
+        $downloadType = $type;
+        break;
+    }
+}
 $documentId = filter_var($_GET[$downloadType] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
 if (!$documentId) {
     http_response_code(404);
@@ -14,7 +20,10 @@ if (!$documentId) {
 
 try {
     $db = app_db();
-    if ($downloadType === 'post_approval') {
+    if ($downloadType === 'contract_document') {
+        $document = loan_contract_document_access_row($db, $currentUser, (int) $documentId);
+        $fileNamePrefix = 'contract-document-';
+    } elseif ($downloadType === 'post_approval') {
         $document = loan_post_approval_document_access_row($db, $currentUser, (int) $documentId);
         $fileNamePrefix = 'post-approval-';
     } elseif ($downloadType === 'message_attachment') {
