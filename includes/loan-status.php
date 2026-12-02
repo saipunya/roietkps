@@ -8,6 +8,38 @@ function loan_visibility_scope(?array $user = null): string
         : "(a.status IS NULL OR a.status <> 'cancelled') AND (lc.status IS NULL OR lc.status <> 'cancelled')";
 }
 
+function loan_contract_pending_disbursement_statuses(): array
+{
+    return ['awaiting_preparation', 'draft', 'pending_review', 'awaiting_signature', 'signed', 'pending_disbursement'];
+}
+
+function loan_contract_waits_for_disbursement(string $status): bool
+{
+    return in_array($status, loan_contract_pending_disbursement_statuses(), true);
+}
+
+function loan_contract_display_status(string $status): string
+{
+    return loan_contract_waits_for_disbursement($status) ? 'pending_disbursement' : $status;
+}
+
+function loan_contract_status_labels(): array
+{
+    return [
+        'pending_disbursement' => 'ยังไม่เบิกจ่าย',
+        'active' => 'เบิกจ่ายแล้ว',
+        'completed' => 'ชำระครบ',
+        'closed' => 'ปิดสัญญา',
+        'cancelled' => 'ยกเลิก',
+    ];
+}
+
+function loan_contract_allows_application_correction(?string $status, ?string $signedAt): bool
+{
+    return $status === null || in_array($status, ['awaiting_preparation', 'draft'], true)
+        || ($status === 'pending_disbursement' && $signedAt === null);
+}
+
 function loan_lifecycle_status(string $applicationStatus, ?string $contractStatus = null): array
 {
     if ($applicationStatus === 'cancelled' || $contractStatus === 'cancelled') {

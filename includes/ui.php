@@ -13,7 +13,7 @@ function workspace_page_definitions(): array
         'registry' => ['title' => 'ทะเบียนสหกรณ์', 'description' => 'ค้นหาข้อมูลสหกรณ์และพื้นที่รับผิดชอบ', 'icon' => 'building', 'permission' => 'cooperatives.view'],
         'loans' => ['title' => 'ทะเบียนเงินกู้', 'description' => 'ติดตามคำขอกู้และผลการพิจารณาในที่เดียว', 'icon' => 'document', 'permission' => 'loans.view'],
         'loan-documents' => ['title' => 'เอกสารคำขอกู้', 'description' => 'อัปโหลด แก้ไข และตรวจเอกสารคำขอกู้แยกจากข้อมูลคำขอ', 'icon' => 'folder', 'permission' => 'loans.view'],
-        'contracts' => ['title' => 'สัญญาเงินกู้', 'description' => 'จัดทำสัญญา บันทึกการเบิกจ่าย และกำหนดตารางชำระ', 'icon' => 'file-check', 'permission' => 'contracts.view'],
+        'contracts' => ['title' => 'สัญญาเงินกู้', 'description' => 'นำเข้าสัญญา บันทึกการเบิกจ่าย และกำหนดตารางชำระ', 'icon' => 'file-check', 'permission' => 'contracts.view'],
         'debt' => ['title' => 'ติดตามหนี้', 'description' => 'ตรวจสอบกำหนดชำระและรายการที่ต้องติดตาม', 'icon' => 'clock', 'permission' => 'debt.view'],
         'reports' => ['title' => 'รายงาน', 'description' => 'เลือกชุดข้อมูลที่ต้องการตรวจสอบหรือส่งออก', 'icon' => 'chart', 'permission' => 'reports.view'],
         'documents' => ['title' => 'คู่มือและเอกสาร', 'description' => 'ค้นหา ดาวน์โหลด และเผยแพร่เอกสารของระบบ', 'icon' => 'folder', 'permission' => null],

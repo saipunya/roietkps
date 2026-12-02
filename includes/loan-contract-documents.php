@@ -16,6 +16,12 @@ function loan_contract_can_upload(array $actor, array $contract): bool
         && (account_is_admin($actor) || (int) $actor['province_id'] === (int) $contract['province_id']);
 }
 
+function loan_contract_can_edit_terms(array $actor, array $contract): bool
+{
+    return $contract['loan_application_id'] === null && $contract['signed_at'] === null
+        && in_array($contract['status'], ['draft', 'pending_disbursement'], true) && loan_contract_can_register($actor);
+}
+
 // The caller locks the contract row and handles database and file rollback together.
 function loan_contract_store_documents(PDO $db, array $actor, array $contract, array $uploads, array &$storedFiles): int
 {

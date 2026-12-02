@@ -162,14 +162,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     throw new DomainException('กรุณาระบุเหตุผลการปลดล็อก 5–1,000 ตัวอักษร');
                 }
                 $db->beginTransaction();
-                $query = $db->prepare("SELECT a.id, a.review_round, a.status, a.admin_unlocked_at, lc.id AS contract_id, lc.status AS contract_status, (SELECT COUNT(*) FROM repayment_schedules rs WHERE rs.contract_id = lc.id) AS schedule_count, (SELECT COUNT(*) FROM repayments rp WHERE rp.contract_id = lc.id AND rp.voided_at IS NULL) AS repayment_count FROM loan_applications a LEFT JOIN loan_contracts lc ON lc.loan_application_id = a.id WHERE a.id = ? FOR UPDATE");
+                $query = $db->prepare("SELECT a.id, a.review_round, a.status, a.admin_unlocked_at, lc.status AS contract_status, lc.signed_at AS contract_signed_at, (SELECT COUNT(*) FROM repayment_schedules rs WHERE rs.contract_id = lc.id) AS schedule_count, (SELECT COUNT(*) FROM repayments rp WHERE rp.contract_id = lc.id AND rp.voided_at IS NULL) AS repayment_count FROM loan_applications a LEFT JOIN loan_contracts lc ON lc.loan_application_id = a.id WHERE a.id = ? FOR UPDATE");
                 $query->execute([$applicationId]);
                 $application = $query->fetch();
                 if (!$application || $application['status'] !== 'approved' || $application['admin_unlocked_at'] !== null) {
                     throw new DomainException('คำขอนี้ไม่อยู่ในสถานะที่ปลดล็อกได้');
                 }
-                if ($application['contract_id'] && (!in_array($application['contract_status'], ['awaiting_preparation', 'draft'], true)
-                    || (int) $application['schedule_count'] > 0 || (int) $application['repayment_count'] > 0)) {
+                if (!loan_contract_allows_application_correction($application['contract_status'], $application['contract_signed_at'])
+                    || (int) $application['schedule_count'] > 0 || (int) $application['repayment_count'] > 0) {
                     throw new DomainException('ไม่สามารถปลดล็อกได้ เนื่องจากสัญญาเข้าสู่กระบวนการถัดไปแล้ว');
                 }
                 $db->prepare('UPDATE loan_applications SET admin_unlocked_at = UTC_TIMESTAMP(), admin_unlocked_by = ?, admin_unlock_reason = ?, row_version = row_version + 1 WHERE id = ?')->execute([(int) $currentUser['id'], $reason, $applicationId]);
@@ -205,9 +205,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             if ($operation === 'upload_post_approval_documents') {
                 $applicationId = filter_var(post_text('application_id'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) ?: 0;
+                $documentKind = post_text('document_kind');
                 $db->beginTransaction();
-                $uploadedCount = loan_post_approval_store($db, $currentUser, $applicationId, post_text('document_kind'),
+                $uploadedCount = loan_post_approval_store($db, $currentUser, $applicationId, $documentKind,
                     $_FILES['post_approval_files'] ?? [], $storedDocumentFiles);
+                if ($documentKind === 'contract') {
+                    workflow_complete_tasks($db, 'contract_preparation', 'loan_application', $applicationId, (int) $currentUser['id']);
+                }
                 $db->commit();
                 $_SESSION['loan_notice'] = $uploadedCount > 0 ? 'บันทึกเอกสารหลังอนุมัติแล้ว ' . $uploadedCount . ' ไฟล์' : 'ไฟล์ที่เลือกมีอยู่ในรายการแล้ว';
                 $returnUrl = $isLoanDocumentPage ? 'dashboard.php?page=loan-documents&loan=' : 'dashboard.php?page=loans&view=';
@@ -415,10 +419,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     if ($approvedAdminEdit) {
                         $approvedAmount = loan_money(post_text('approved_amount'), 'วงเงินอนุมัติ');
                         $approvedRate = loan_rate(post_text('approved_interest_rate'), 'อัตราดอกเบี้ยอนุมัติ');
-                        $contractQuery = $db->prepare("SELECT id, status, start_date FROM loan_contracts WHERE loan_application_id = ? FOR UPDATE");
+                        $contractQuery = $db->prepare("SELECT id, status, start_date, signed_at FROM loan_contracts WHERE loan_application_id = ? FOR UPDATE");
                         $contractQuery->execute([$applicationId]);
                         $contract = $contractQuery->fetch();
-                        if ($contract && !in_array($contract['status'], ['awaiting_preparation', 'draft'], true)) {
+                        if ($contract && !loan_contract_allows_application_correction($contract['status'], $contract['signed_at'])) {
                             throw new DomainException('สัญญาเข้าสู่กระบวนการถัดไปแล้ว ไม่สามารถแก้ไขคำขอได้');
                         }
                         if (!empty($contract['start_date']) && $repaymentDueDate <= $contract['start_date']) {
@@ -635,7 +639,7 @@ $query = $db->prepare("SELECT a.*, c.name AS organization_name, c.organization_t
         ELSE 'unassigned'
     END AS officer_assignment_source,
     canceller.full_name AS cancelled_by_name,
-    lc.id AS contract_id, lc.status AS contract_status,
+    lc.id AS contract_id, lc.status AS contract_status, lc.signed_at AS contract_signed_at,
     COALESCE(document_stats.current_document_count, 0) AS current_document_count,
     COALESCE(document_stats.draft_document_count, 0) AS draft_document_count,
     COALESCE(document_stats.uploaded_document_count, 0) AS uploaded_document_count,

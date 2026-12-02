@@ -10,25 +10,20 @@ function executive_dashboard_stage(array $row): array
         'promotion_review' => ['เจ้าหน้าที่ส่งเสริมกำลังกลั่นกรอง', 'อยู่ระหว่างตรวจข้อมูลและเอกสาร', 'warning'],
         'revision_requested' => ['ส่งกลับแก้ไข', 'รอติดตามการแก้ไขและส่งตรวจอีกครั้ง', 'danger'],
         'province_review' => ['รอผู้บริหารพิจารณา', 'เจ้าหน้าที่ส่งเสริมส่งต่อให้ระดับจังหวัดแล้ว', 'warning'],
-        'approved' => ['อนุมัติแล้ว · รอสร้างสัญญา', 'รอระบบจัดทำสัญญาให้คำขอนี้', 'success'],
+        'approved' => ['อนุมัติแล้ว · รอนำเข้าสัญญา', 'รอเจ้าหน้าที่จังหวัดนำเข้าไฟล์สัญญา', 'success'],
         'rejected' => ['ไม่อนุมัติ', 'สิ้นสุดการพิจารณาคำขอ', 'danger'],
         'cancelled' => ['ยกเลิก', 'คำขอถูกยกเลิกแล้ว', 'danger'],
     ];
     $contractStages = [
-        'awaiting_preparation' => ['อนุมัติแล้ว · รอจัดทำสัญญา', 'รอผู้รับผิดชอบจัดทำรายละเอียดสัญญา', 'success'],
-        'draft' => ['อนุมัติแล้ว · ร่างสัญญา', 'อยู่ระหว่างจัดทำร่างสัญญา', 'warning'],
-        'pending_review' => ['อนุมัติแล้ว · รอตรวจสัญญา', 'อยู่ระหว่างตรวจสอบสัญญา', 'warning'],
-        'awaiting_signature' => ['อนุมัติแล้ว · รอลงนาม', 'รอคู่สัญญาลงนาม', 'warning'],
-        'signed' => ['อนุมัติแล้ว · ลงนามแล้ว', 'รอบันทึกการเบิกจ่าย', 'success'],
-        'pending_disbursement' => ['อนุมัติแล้ว · รอเบิกจ่าย', 'สัญญาพร้อมรอขั้นตอนเบิกจ่าย', 'warning'],
-        'active' => ['สัญญามีผลบังคับ', 'อยู่ระหว่างชำระเงินกู้', 'success'],
+        'pending_disbursement' => ['อนุมัติแล้ว · ยังไม่เบิกจ่าย', 'รอบันทึกวันและเวลาเบิกจ่าย', 'warning'],
+        'active' => ['เบิกจ่ายแล้ว', 'อยู่ระหว่างชำระเงินกู้', 'success'],
         'completed' => ['ชำระครบแล้ว', 'สัญญาเสร็จสิ้น', 'success'],
         'closed' => ['ปิดสัญญาแล้ว', 'สัญญาเสร็จสิ้น', 'success'],
         'cancelled' => ['สัญญาถูกยกเลิก', 'ยกเลิกในขั้นตอนสัญญา', 'danger'],
     ];
 
     $applicationStatus = (string) ($row['status'] ?? '');
-    $contractStatus = (string) ($row['contract_status'] ?? '');
+    $contractStatus = loan_contract_display_status((string) ($row['contract_status'] ?? ''));
     if ($applicationStatus === 'approved' && isset($contractStages[$contractStatus])) {
         return ['label' => $contractStages[$contractStatus][0], 'description' => $contractStages[$contractStatus][1], 'tone' => $contractStages[$contractStatus][2]];
     }
@@ -36,11 +31,6 @@ function executive_dashboard_stage(array $row): array
         return ['label' => $applicationStages[$applicationStatus][0], 'description' => $applicationStages[$applicationStatus][1], 'tone' => $applicationStages[$applicationStatus][2]];
     }
     return ['label' => 'อยู่ระหว่างดำเนินการ', 'description' => 'ตรวจสอบรายละเอียดของคำขอ', 'tone' => 'neutral'];
-}
-
-function executive_dashboard_pending_contract_statuses(): array
-{
-    return ['awaiting_preparation', 'draft', 'pending_review', 'awaiting_signature', 'signed', 'pending_disbursement'];
 }
 
 function load_executive_dashboard(PDO $db, array $user): array
@@ -73,7 +63,7 @@ function load_executive_dashboard(PDO $db, array $user): array
         ];
     }
 
-    $pendingContractStatuses = executive_dashboard_pending_contract_statuses();
+    $pendingContractStatuses = loan_contract_pending_disbursement_statuses();
     $contractSummary = $db->prepare("SELECT lc.status, COUNT(*) AS item_count
         FROM loan_contracts lc
         JOIN cooperatives c ON c.id = lc.cooperative_id
@@ -129,13 +119,13 @@ function load_executive_dashboard(PDO $db, array $user): array
             ['label' => 'อนุมัติแล้ว', 'value' => $byApplicationStatus['approved']['count'] ?? 0, 'unit' => 'คำขอ', 'note' => 'วงเงิน ' . number_format($byApplicationStatus['approved']['amount'] ?? 0, 2) . ' บาท', 'icon' => 'check', 'tone' => 'green'],
             ['label' => 'รอผู้บริหารพิจารณา', 'value' => $byApplicationStatus['province_review']['count'] ?? 0, 'unit' => 'คำขอ', 'note' => 'ส่งต่อจากเจ้าหน้าที่ส่งเสริมแล้ว', 'icon' => 'alert', 'tone' => 'amber'],
             ['label' => 'ส่งกลับแก้ไข', 'value' => $byApplicationStatus['revision_requested']['count'] ?? 0, 'unit' => 'คำขอ', 'note' => 'รอติดตามผลการแก้ไข', 'icon' => 'document', 'tone' => 'red'],
-            ['label' => 'สัญญารอดำเนินการ', 'value' => $pendingContractCount, 'unit' => 'สัญญา', 'note' => 'ตั้งแต่จัดทำจนถึงรอเบิกจ่าย', 'icon' => 'file-check', 'tone' => 'blue'],
+            ['label' => 'สัญญาที่ยังไม่เบิกจ่าย', 'value' => $pendingContractCount, 'unit' => 'สัญญา', 'note' => 'รอบันทึกการเบิกจ่าย', 'icon' => 'file-check', 'tone' => 'blue'],
         ],
         'workflow' => $workflow,
         'follow_ups' => [
             ['title' => 'รอพิจารณาระดับจังหวัด', 'description' => 'คำขอที่ครบการกลั่นกรองและรอผลพิจารณา', 'count' => $byApplicationStatus['province_review']['count'] ?? 0, 'href' => 'dashboard.php?page=loans&status=province_review', 'icon' => 'alert', 'tone' => 'amber'],
             ['title' => 'รอการแก้ไข', 'description' => 'ติดตามเจ้าหน้าที่ส่งเสริมและสหกรณ์ให้แก้ไขตามความเห็น', 'count' => $byApplicationStatus['revision_requested']['count'] ?? 0, 'href' => 'dashboard.php?page=loans', 'icon' => 'document', 'tone' => 'red'],
-            ['title' => 'สัญญาที่ยังไม่เสร็จ', 'description' => 'ตั้งแต่ร่างสัญญาจนถึงรอเบิกจ่าย', 'count' => $pendingContractCount, 'href' => 'dashboard.php?page=contracts', 'icon' => 'file-check', 'tone' => 'blue'],
+            ['title' => 'สัญญาที่ยังไม่เบิกจ่าย', 'description' => 'เปิดรายการสัญญาที่รอบันทึกการเบิกจ่าย', 'count' => $pendingContractCount, 'href' => 'dashboard.php?page=contracts', 'icon' => 'file-check', 'tone' => 'blue'],
         ],
         'recent' => $recent,
     ];

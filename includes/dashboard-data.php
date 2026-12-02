@@ -13,6 +13,7 @@ function load_role_dashboard(PDO $db, array $user): array
 {
     $role = $user['role_code'];
     $visibility = loan_visibility_scope($user);
+    $pendingDisbursementStatuses = "'" . implode("', '", loan_contract_pending_disbursement_statuses()) . "'";
     $stats = [];
     $tasks = [];
 
@@ -20,14 +21,14 @@ function load_role_dashboard(PDO $db, array $user): array
         $stats = [
             ['label' => 'บัญชีรออนุมัติ', 'value' => (int) dashboard_value($db, "SELECT COUNT(*) FROM users WHERE status = 'pending'"), 'unit' => 'บัญชี', 'note' => 'ตรวจสอบและกำหนดสิทธิ์', 'icon' => 'users', 'tone' => 'amber'],
             ['label' => 'หน่วยงานในระบบ', 'value' => (int) dashboard_value($db, "SELECT COUNT(*) FROM cooperatives WHERE status = 'active'"), 'unit' => 'แห่ง', 'note' => 'สหกรณ์และกลุ่มเกษตรกร', 'icon' => 'building', 'tone' => 'green'],
-            ['label' => 'คำขออนุมัติแล้ว', 'value' => (int) dashboard_value($db, "SELECT COUNT(*) FROM loan_applications WHERE status = 'approved'"), 'unit' => 'รายการ', 'note' => 'พร้อมเข้าสู่การจัดทำสัญญา', 'icon' => 'check', 'tone' => 'green'],
+            ['label' => 'คำขออนุมัติแล้ว', 'value' => (int) dashboard_value($db, "SELECT COUNT(*) FROM loan_applications WHERE status = 'approved'"), 'unit' => 'รายการ', 'note' => 'ผ่านการอนุมัติจากจังหวัด', 'icon' => 'check', 'tone' => 'green'],
             ['label' => 'สัญญาที่ใช้งาน', 'value' => (int) dashboard_value($db, "SELECT COUNT(*) FROM loan_contracts WHERE status = 'active'"), 'unit' => 'สัญญา', 'note' => 'อยู่ระหว่างการชำระ', 'icon' => 'document', 'tone' => 'blue'],
         ];
         $tasks = [
             ['title' => 'คำขอสมัครสมาชิก', 'description' => 'ตรวจสอบบัญชีและสร้างหน่วยงานใหม่', 'count' => $stats[0]['value'], 'unit' => 'บัญชี', 'href' => 'dashboard.php?page=users&status=pending', 'icon' => 'users', 'tone' => 'amber'],
             ['title' => 'คำขอรอตรวจระดับจังหวัด', 'description' => 'ติดตามคำขอที่เจ้าหน้าที่ส่งเสริมส่งต่อแล้ว', 'count' => (int) dashboard_value($db, "SELECT COUNT(*) FROM loan_applications WHERE status = 'province_review'"), 'unit' => 'รายการ', 'href' => 'dashboard.php?page=loans&status=province_review', 'icon' => 'check', 'tone' => 'amber'],
             ['title' => 'ข้อมูลหน่วยงานไม่ครบ', 'description' => 'ติดตามการกรอกข้อมูลพื้นฐาน', 'count' => (int) dashboard_value($db, "SELECT COUNT(*) FROM cooperatives WHERE status = 'active' AND profile_status = 'incomplete'"), 'unit' => 'แห่ง', 'href' => 'dashboard.php?page=registry', 'icon' => 'building', 'tone' => 'blue'],
-            ['title' => 'สัญญารอดำเนินการ', 'description' => 'ตรวจสอบรายการตั้งแต่จัดทำสัญญาจนถึงรอเบิกจ่าย', 'count' => (int) dashboard_value($db, "SELECT COUNT(*) FROM loan_contracts WHERE status IN ('awaiting_preparation', 'draft', 'pending_review', 'awaiting_signature', 'signed', 'pending_disbursement')"), 'unit' => 'สัญญา', 'href' => 'dashboard.php?page=contracts', 'icon' => 'file-check', 'tone' => 'green'],
+            ['title' => 'สัญญาที่ยังไม่เบิกจ่าย', 'description' => 'เปิดรายการสัญญาที่รอบันทึกการเบิกจ่าย', 'count' => (int) dashboard_value($db, "SELECT COUNT(*) FROM loan_contracts WHERE status IN ({$pendingDisbursementStatuses})"), 'unit' => 'สัญญา', 'href' => 'dashboard.php?page=contracts', 'icon' => 'file-check', 'tone' => 'green'],
         ];
         $heading = 'ภาพรวมผู้ดูแลระบบ';
         $description = 'จัดการบัญชี หน่วยงาน และตรวจสอบความพร้อมของข้อมูลในระบบ';
@@ -39,12 +40,12 @@ function load_role_dashboard(PDO $db, array $user): array
         $stats = [
             ['label' => 'หน่วยงานในจังหวัด', 'value' => (int) dashboard_value($db, "SELECT COUNT(*) FROM cooperatives WHERE province_id = ? AND status = 'active'", [$province]), 'unit' => 'แห่ง', 'note' => 'ในพื้นที่รับผิดชอบ', 'icon' => 'building', 'tone' => 'green'],
             ['label' => 'รออนุมัติขั้นสุดท้าย', 'value' => (int) dashboard_value($db, "SELECT COUNT(*) FROM loan_applications a JOIN cooperatives c ON c.id = a.cooperative_id LEFT JOIN loan_contracts lc ON lc.loan_application_id = a.id WHERE c.province_id = ? AND a.status = 'province_review' AND {$visibility}", [$province]), 'unit' => 'รายการ', 'note' => 'เจ้าหน้าที่ส่งเสริมส่งต่อแล้ว', 'icon' => 'check', 'tone' => 'amber'],
-            ['label' => 'สัญญารอดำเนินการ', 'value' => (int) dashboard_value($db, "SELECT COUNT(*) FROM loan_contracts lc LEFT JOIN loan_applications a ON a.id = lc.loan_application_id JOIN cooperatives c ON c.id = lc.cooperative_id WHERE c.province_id = ? AND lc.status IN ('awaiting_preparation', 'draft', 'pending_review', 'awaiting_signature', 'signed', 'pending_disbursement') AND {$visibility}", [$province]), 'unit' => 'สัญญา', 'note' => 'ตั้งแต่จัดทำสัญญาจนถึงรอเบิกจ่าย', 'icon' => 'file-check', 'tone' => 'blue'],
+            ['label' => 'สัญญาที่ยังไม่เบิกจ่าย', 'value' => (int) dashboard_value($db, "SELECT COUNT(*) FROM loan_contracts lc LEFT JOIN loan_applications a ON a.id = lc.loan_application_id JOIN cooperatives c ON c.id = lc.cooperative_id WHERE c.province_id = ? AND lc.status IN ({$pendingDisbursementStatuses}) AND {$visibility}", [$province]), 'unit' => 'สัญญา', 'note' => 'รอบันทึกการเบิกจ่าย', 'icon' => 'file-check', 'tone' => 'blue'],
             ['label' => 'เงินต้นคงเหลือ', 'value' => number_format((float) dashboard_value($db, "SELECT COALESCE(SUM(lc.outstanding_principal), 0) FROM loan_contracts lc LEFT JOIN loan_applications a ON a.id = lc.loan_application_id JOIN cooperatives c ON c.id = lc.cooperative_id WHERE c.province_id = ? AND lc.status = 'active' AND {$visibility}", [$province]) / 1000000, 2), 'unit' => 'ล้านบาท', 'note' => 'สัญญาที่อยู่ระหว่างชำระ', 'icon' => 'wallet', 'tone' => 'green'],
         ];
         $tasks = [
             ['title' => 'คำขอรอตรวจระดับจังหวัด', 'description' => $isPromotionDirector ? 'ดูคำขอที่อยู่ระหว่างการพิจารณา' : 'ตรวจสอบความเห็นและเอกสารก่อนอนุมัติ', 'count' => $stats[1]['value'], 'unit' => 'รายการ', 'href' => 'dashboard.php?page=loans&status=province_review', 'icon' => 'check', 'tone' => 'amber'],
-            ['title' => 'สัญญารอดำเนินการ', 'description' => $isPromotionDirector ? 'ดูความคืบหน้าตั้งแต่จัดทำสัญญาจนถึงการเบิกจ่าย' : 'จัดทำ ตรวจ ลงนาม หรือบันทึกการเบิกจ่าย', 'count' => $stats[2]['value'], 'unit' => 'สัญญา', 'href' => 'dashboard.php?page=contracts', 'icon' => 'file-check', 'tone' => 'blue'],
+            ['title' => 'สัญญาที่ยังไม่เบิกจ่าย', 'description' => $isPromotionDirector ? 'ดูรายการสัญญาที่ยังไม่เบิกจ่าย' : 'นำเข้าสัญญาและบันทึกการเบิกจ่าย', 'count' => $stats[2]['value'], 'unit' => 'สัญญา', 'href' => 'dashboard.php?page=contracts', 'icon' => 'file-check', 'tone' => 'blue'],
             ['title' => 'หน่วยงานยังไม่มีเจ้าหน้าที่รับผิดชอบ', 'description' => $isPromotionDirector ? 'ดูสถานะการมอบหมายเจ้าหน้าที่ส่งเสริม' : 'มอบหมายเจ้าหน้าที่ส่งเสริม', 'count' => (int) dashboard_value($db, "SELECT COUNT(*) FROM cooperatives c WHERE c.province_id = ? AND c.status = 'active' AND NOT EXISTS (SELECT 1 FROM organization_officer_assignments oa WHERE oa.cooperative_id = c.id AND (oa.ends_on IS NULL OR oa.ends_on >= CURRENT_DATE()))", [$province]), 'unit' => 'แห่ง', 'href' => 'dashboard.php?page=registry', 'icon' => 'users', 'tone' => 'blue'],
             ['title' => 'งวดที่เลยกำหนด', 'description' => 'ติดตามรายการที่ยังชำระไม่ครบ', 'count' => (int) dashboard_value($db, "SELECT COUNT(*) FROM repayment_schedules rs JOIN loan_contracts lc ON lc.id = rs.contract_id LEFT JOIN loan_applications a ON a.id = lc.loan_application_id JOIN cooperatives c ON c.id = lc.cooperative_id WHERE c.province_id = ? AND rs.due_date < CURRENT_DATE() AND rs.status IN ('scheduled', 'partial', 'overdue') AND {$visibility}", [$province]), 'unit' => 'งวด', 'href' => 'dashboard.php?page=debt', 'icon' => 'alert', 'tone' => 'red'],
         ];

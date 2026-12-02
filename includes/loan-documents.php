@@ -739,13 +739,13 @@ function loan_post_approval_can_upload(array $actor, array $loan): bool
 }
 
 // The caller commits the batch and removes newly stored files if the transaction rolls back.
-function loan_post_approval_store(PDO $db, array $actor, int $applicationId, string $kind, array $files, array &$storedFiles): int
+function loan_post_approval_store(PDO $db, array $actor, int $applicationId, string $kind, array $files, array &$storedFiles, bool $newContractOnly = false): int
 {
     if (!isset(loan_post_approval_document_kinds()[$kind])) {
         throw new DomainException('กรุณาเลือกประเภทเอกสารหลังอนุมัติ');
     }
     $visibility = loan_visibility_scope($actor);
-    $query = $db->prepare("SELECT a.*, c.province_id FROM loan_applications a JOIN cooperatives c ON c.id = a.cooperative_id
+    $query = $db->prepare("SELECT a.*, c.province_id, lc.id AS contract_id FROM loan_applications a JOIN cooperatives c ON c.id = a.cooperative_id
         LEFT JOIN loan_contracts lc ON lc.loan_application_id = a.id WHERE a.id = ? AND {$visibility} FOR UPDATE");
     $query->execute([$applicationId]);
     $loan = $query->fetch();
@@ -754,6 +754,9 @@ function loan_post_approval_store(PDO $db, array $actor, int $applicationId, str
     }
     if ($loan['admin_unlocked_at'] !== null) {
         throw new DomainException('คำขอนี้กำลังแก้ไขข้อมูลที่อนุมัติ กรุณาแนบไฟล์หลังระบบล็อกข้อมูลอีกครั้ง');
+    }
+    if ($newContractOnly && $loan['contract_id'] !== null) {
+        throw new DomainException('คำขอนี้มีรายการสัญญาแล้ว กรุณาเปิดรายการเดิม');
     }
     $uploads = loan_document_prepare_batch($files, 0);
     $existing = $db->prepare('SELECT id FROM loan_post_approval_documents WHERE loan_application_id = ? AND document_kind = ? AND file_hash = ?');
@@ -776,16 +779,12 @@ function loan_post_approval_store(PDO $db, array $actor, int $applicationId, str
         $audit->execute([$actorId, $documentId, json_encode(['loan_application_id' => $applicationId, 'document_kind' => $kind,
                 'file_hash' => $upload['file_hash']], JSON_UNESCAPED_UNICODE), hash('sha256', $_SERVER['REMOTE_ADDR'] ?? '')]);
     }
-    if ($kind === 'contract' && $storedFiles) {
-        $query = $db->prepare('SELECT id FROM loan_contracts WHERE loan_application_id = ? FOR UPDATE');
-        $query->execute([$applicationId]);
-        if (!$query->fetchColumn()) {
-            $insertContract = $db->prepare("INSERT INTO loan_contracts
-                (loan_application_id, cooperative_id, principal_amount, interest_rate, term_months, maturity_date, outstanding_principal, status, created_by)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 'awaiting_preparation', ?)");
-            $insertContract->execute([$applicationId, $loan['cooperative_id'], $loan['approved_amount'], $loan['approved_interest_rate'],
-                $loan['term_months'], $loan['repayment_due_date'], $loan['approved_amount'], $actorId]);
-        }
+    if ($kind === 'contract' && $loan['contract_id'] === null) {
+        $insertContract = $db->prepare("INSERT INTO loan_contracts
+            (loan_application_id, cooperative_id, principal_amount, interest_rate, term_months, maturity_date, outstanding_principal, status, created_by)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'pending_disbursement', ?)");
+        $insertContract->execute([$applicationId, $loan['cooperative_id'], $loan['approved_amount'], $loan['approved_interest_rate'],
+            $loan['term_months'], $loan['repayment_due_date'], $loan['approved_amount'], $actorId]);
     }
     return count($storedFiles);
 }

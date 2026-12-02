@@ -9,11 +9,7 @@ $loanStatuses = [
     'rejected' => 'ไม่อนุมัติ',
     'cancelled' => 'ยกเลิก',
 ];
-$contractStatuses = [
-    'awaiting_preparation' => 'รอจัดทำสัญญา', 'draft' => 'ร่างสัญญา', 'pending_review' => 'รอตรวจสัญญา',
-    'awaiting_signature' => 'รอลงนาม', 'signed' => 'ลงนามแล้ว', 'pending_disbursement' => 'รอเบิกจ่าย',
-    'active' => 'อยู่ระหว่างสัญญา', 'completed' => 'ชำระครบ', 'closed' => 'ปิดสัญญา', 'cancelled' => 'ยกเลิก',
-];
+$contractStatuses = loan_contract_status_labels();
 $reviewDecisions = [
     'comment' => 'บันทึกความเห็น',
     'request_revision' => 'ส่งกลับแก้ไข',
@@ -120,7 +116,7 @@ $canReviewPromotionDocuments = $currentUser['role_code'] === 'promotion_officer'
 <section class="surface loan-detail-panel mb-4">
   <div class="surface-heading"><div><h2><?= e($selectedLoan['application_no']) ?></h2><p><?= e($selectedLoan['organization_name']) ?></p></div><a class="text-link" href="<?= e($loanListUrl) ?>">ปิด</a></div>
   <div class="loan-detail-body">
-    <div class="loan-status-line"><span class="status-badge status-<?= e($selectedLifecycle['tone']) ?>">สถานะภาพรวม: <?= e($selectedLifecycle['label']) ?></span><span class="status-badge status-neutral">ขั้นตอนคำขอ: <?= e($loanStatuses[$selectedLoan['status']] ?? $selectedLoan['status']) ?></span><?php if ($selectedLoan['contract_status']): ?><span class="status-badge status-neutral">สัญญา: <?= e($contractStatuses[$selectedLoan['contract_status']] ?? $selectedLoan['contract_status']) ?></span><?php endif; ?><?php if ($selectedLoan['contract_id']): ?><a class="btn btn-sm btn-outline-primary" href="dashboard.php?page=contracts&amp;contract=<?= (int) $selectedLoan['contract_id'] ?>"><?= app_icon('file-check') ?> ดูสัญญา</a><?php endif; ?></div>
+    <div class="loan-status-line"><span class="status-badge status-<?= e($selectedLifecycle['tone']) ?>">สถานะภาพรวม: <?= e($selectedLifecycle['label']) ?></span><span class="status-badge status-neutral">ขั้นตอนคำขอ: <?= e($loanStatuses[$selectedLoan['status']] ?? $selectedLoan['status']) ?></span><?php if ($selectedLoan['contract_status']): ?><span class="status-badge status-neutral">สัญญา: <?= e($contractStatuses[loan_contract_display_status($selectedLoan['contract_status'])] ?? $selectedLoan['contract_status']) ?></span><?php endif; ?><?php if ($selectedLoan['contract_id']): ?><a class="btn btn-sm btn-outline-primary" href="dashboard.php?page=contracts&amp;contract=<?= (int) $selectedLoan['contract_id'] ?>"><?= app_icon('file-check') ?> ดูสัญญา</a><?php endif; ?></div>
     <?php if ($selectedLoan['status'] === 'province_review'): ?>
       <div class="alert alert-info">
         รอเจ้าหน้าที่ระดับจังหวัด (<?= e($selectedLoan['organization_province_name']) ?>) พิจารณาคำขอ
@@ -190,14 +186,14 @@ $canReviewPromotionDocuments = $currentUser['role_code'] === 'promotion_officer'
 
     <?php if ($adminLoanEditor && $selectedLoan['status'] === 'approved' && account_can($currentUser, 'records.unlock')): ?>
       <?php if ($selectedLoan['admin_unlocked_at'] === null): ?>
-        <?php if (!$selectedLoan['contract_id'] || in_array($selectedLoan['contract_status'], ['awaiting_preparation', 'draft'], true)): ?>
+        <?php if (loan_contract_allows_application_correction($selectedLoan['contract_status'], $selectedLoan['contract_signed_at'])): ?>
           <form class="review-decision-form admin-unlock-form" action="dashboard.php?page=loans&amp;view=<?= (int) $selectedLoan['id'] ?>" method="post">
             <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>">
             <input type="hidden" name="operation" value="unlock_approved_application">
             <input type="hidden" name="application_id" value="<?= (int) $selectedLoan['id'] ?>">
             <label class="form-label" for="unlockReason">เหตุผลที่ต้องแก้ไขข้อมูลหลังอนุมัติ</label>
             <textarea class="form-control" id="unlockReason" name="unlock_reason" rows="3" minlength="5" maxlength="1000" required></textarea>
-            <p class="field-help mt-2">ปลดล็อกได้เฉพาะก่อนสัญญาเข้าสู่ขั้นตรวจ ลงนาม หรือเบิกจ่าย</p>
+            <p class="field-help mt-2">ใช้แก้ข้อมูลก่อนบันทึกการเบิกจ่าย</p>
             <div class="form-actions"><button class="btn btn-outline-danger" type="submit"><?= app_icon('lock') ?> ปลดล็อกให้ Admin แก้ไข</button></div>
           </form>
         <?php endif; ?>
@@ -361,7 +357,7 @@ $canReviewPromotionDocuments = $currentUser['role_code'] === 'promotion_officer'
       <td data-label="วงเงิน" class="amount-cell"><?= e(number_format((float) $loan['requested_amount'], 2)) ?> บาท</td>
       <td data-label="ครบกำหนดชำระ"><?= e(loan_display_date($loan['repayment_due_date'])) ?></td>
       <td data-label="ผู้รับผิดชอบ"><span><?= e($loan['officer_name'] ?? 'รอมอบหมาย') ?></span><?php if (($loan['officer_assignment_source'] ?? '') === 'organization_default'): ?><small class="d-block text-secondary">เจ้าหน้าที่หลักของสหกรณ์</small><?php endif; ?></td>
-      <td data-label="สถานะคำขอ"><div class="lifecycle-status-cell"><span class="status-badge status-<?= e($lifecycle['tone']) ?>"><?= e($lifecycle['label']) ?></span><small><?= e($loanStatuses[$loan['status']] ?? $loan['status']) ?><?= $loan['contract_status'] ? ' · ' . e($contractStatuses[$loan['contract_status']] ?? $loan['contract_status']) : '' ?></small></div></td>
+      <td data-label="สถานะคำขอ"><div class="lifecycle-status-cell"><span class="status-badge status-<?= e($lifecycle['tone']) ?>"><?= e($lifecycle['label']) ?></span><small><?= e($loanStatuses[$loan['status']] ?? $loan['status']) ?><?= $loan['contract_status'] ? ' · ' . e($contractStatuses[loan_contract_display_status($loan['contract_status'])] ?? $loan['contract_status']) : '' ?></small></div></td>
       <td data-label="สถานะเอกสาร"><div class="lifecycle-status-cell"><span class="status-badge status-<?= e($documentStatus['tone']) ?>"><?= e($documentStatus['label']) ?></span><small><?= e($documentStatus['detail']) ?></small></div></td>
       <td class="record-action" data-no-export><a class="btn record-button" href="<?= e($loanDetailUrl) ?>"><?= $reviewingAtProvince ? 'พิจารณาคำขอ' : 'รายละเอียด' ?> <?= app_icon('chevron') ?></a></td>
     </tr>

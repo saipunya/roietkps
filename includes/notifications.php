@@ -455,7 +455,7 @@ function tracking_province_reviewed(PDO $db, int $applicationId, int $actorId, s
     }
     if ($decision === 'approve') {
         $message = 'คำขอกู้ ' . $loan['application_no'] . ' ได้รับอนุมัติแล้ว';
-        $uploadUrl = 'dashboard.php?page=loans&view=' . $applicationId . '#loan-post-approval-documents';
+        $uploadUrl = 'dashboard.php?page=contracts&action=new&application=' . $applicationId;
         notification_create_for_users($db, array_merge($cooperativeUsers, $officerUsers), 'loan_approved', 'คำขอกู้ได้รับอนุมัติแล้ว', $message, 'normal', 'dashboard.php?page=loans&view=' . $applicationId, 'loan:' . $applicationId . ':approved', 'loan_application', $applicationId);
         workflow_task_upsert($db, [
             'task_type' => 'contract_preparation', 'entity_type' => 'loan_application', 'entity_id' => $applicationId,
@@ -570,16 +570,19 @@ function tracking_sync_user_tasks(PDO $db, array $user): void
         }
         $contracts = $db->prepare("SELECT a.id, a.application_no, a.cooperative_id, a.approved_at, c.name, lc.id AS contract_id FROM loan_applications a
             JOIN cooperatives c ON c.id = a.cooperative_id LEFT JOIN loan_contracts lc ON lc.loan_application_id = a.id
-            WHERE c.province_id = ? AND a.approved_by = ? AND a.status = 'approved' AND (lc.id IS NULL OR lc.status = 'awaiting_preparation')");
+            WHERE c.province_id = ? AND a.approved_by = ? AND a.status = 'approved' AND (lc.id IS NULL OR
+                (lc.status = 'awaiting_preparation' AND NOT EXISTS (
+                    SELECT 1 FROM loan_post_approval_documents d WHERE d.loan_application_id = a.id AND d.document_kind = 'contract'
+                )))");
         $contracts->execute([$provinceId, $userId]);
         foreach ($contracts->fetchAll() as $loan) {
             workflow_task_upsert($db, [
                 'task_type' => 'contract_preparation', 'entity_type' => 'loan_application', 'entity_id' => (int) $loan['id'], 'cooperative_id' => (int) $loan['cooperative_id'],
                 'province_id' => $provinceId, 'assigned_user_id' => $userId,
-                'title' => ($loan['contract_id'] ? 'บันทึกข้อมูลสัญญา ' : 'แนบไฟล์สัญญา ') . $loan['application_no'], 'description' => $loan['name'],
+                'title' => 'แนบไฟล์สัญญา ' . $loan['application_no'], 'description' => $loan['name'],
                 'priority' => 'warning', 'due_at' => gmdate('Y-m-d H:i:s', strtotime(($loan['approved_at'] ?: 'now') . ' UTC') + notification_rule_days($db, 'contract_preparation_sla', 7) * 86400),
-                'action_url' => $loan['contract_id'] ? 'dashboard.php?page=contracts&contract=' . (int) $loan['contract_id']
-                    : 'dashboard.php?page=loans&view=' . (int) $loan['id'] . '#loan-post-approval-documents',
+                'action_url' => $loan['contract_id'] ? 'dashboard.php?page=loans&view=' . (int) $loan['id'] . '#loan-post-approval-documents'
+                    : 'dashboard.php?page=contracts&action=new&application=' . (int) $loan['id'],
                 'source_key' => 'loan:' . (int) $loan['id'] . ':contract:user:' . $userId,
             ]);
         }

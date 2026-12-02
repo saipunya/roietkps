@@ -97,11 +97,11 @@ try {
     executive_dashboard_check($stats['อนุมัติแล้ว']['value'] === 1, 'Approved application count is incorrect.');
     executive_dashboard_check($stats['รอผู้บริหารพิจารณา']['value'] === 1, 'Provincial review count is incorrect.');
     executive_dashboard_check($stats['ส่งกลับแก้ไข']['value'] === 1, 'Revision count is incorrect.');
-    executive_dashboard_check($stats['สัญญารอดำเนินการ']['value'] === 2, 'Pending contract count must include directly registered contracts.');
+    executive_dashboard_check($stats['สัญญาที่ยังไม่เบิกจ่าย']['value'] === 2, 'Pending disbursement count must include directly registered contracts.');
     $approvedRow = array_values(array_filter($dashboard['recent'], static function (array $row) use ($applicationIds): bool {
         return (int) $row['id'] === $applicationIds['approved'];
     }))[0] ?? null;
-    executive_dashboard_check($approvedRow !== null && $approvedRow['stage']['label'] === 'อนุมัติแล้ว · รอจัดทำสัญญา', 'Contract stage was not displayed for an approved application.');
+    executive_dashboard_check($approvedRow !== null && $approvedRow['stage']['label'] === 'อนุมัติแล้ว · ยังไม่เบิกจ่าย', 'A legacy contract should be displayed as awaiting disbursement.');
     executive_dashboard_check($dashboard['workflow'][3]['status'] === 'province_review' && $dashboard['workflow'][3]['count'] === 1, 'Workflow province-review step is incorrect.');
     $recentIds = array_map('intval', array_column($dashboard['recent'], 'id'));
     executive_dashboard_check(!array_intersect([$cancelledLoanId, $cancelledContractLoanId], $recentIds), 'The executive dashboard exposed a cancelled loan or contract.');
@@ -111,7 +111,7 @@ try {
     $adminStats = array_column($adminDashboard['stats'], null, 'label');
     $adminRecentIds = array_map('intval', array_column($adminDashboard['recent'], 'id'));
     executive_dashboard_check($adminDashboard['all_provinces'] && $adminStats['รอผู้บริหารพิจารณา']['value'] === 2, 'Admin summary must include applications in every province.');
-    executive_dashboard_check($adminStats['สัญญารอดำเนินการ']['value'] === 3, 'Admin summary must include pending contracts in every province.');
+    executive_dashboard_check($adminStats['สัญญาที่ยังไม่เบิกจ่าย']['value'] === 3, 'Admin summary must include pending disbursements in every province.');
     executive_dashboard_check(in_array($otherLoanId, $adminRecentIds, true), 'Admin could not see a loan from another province.');
     executive_dashboard_check(in_array($cancelledLoanId, $adminRecentIds, true) && in_array($cancelledContractLoanId, $adminRecentIds, true), 'Admin could not see a cancelled loan or contract.');
 

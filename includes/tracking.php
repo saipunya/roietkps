@@ -8,6 +8,8 @@ $trackingNotice = isset($_SESSION['tracking_notice']) ? (string) $_SESSION['trac
 unset($_SESSION['tracking_notice']);
 $db = app_db();
 $canRegisterContract = $page === 'contracts' && loan_contract_can_register($currentUser);
+$canImportLinkedContract = $canRegisterContract && role_is_provincial($currentUser['role_code']);
+$canManageContract = $page === 'contracts' && account_can($currentUser, 'contracts.manage');
 $isContractAdmin = account_is_admin($currentUser);
 $contractOrganizationScope = "c.status = 'active'";
 $contractOrganizationParameters = [];
@@ -16,18 +18,7 @@ if (!$isContractAdmin) {
     $contractOrganizationParameters[] = (int) $currentUser['province_id'];
 }
 
-$contractStatusLabels = [
-    'awaiting_preparation' => 'รอจัดทำสัญญา',
-    'draft' => 'ร่างสัญญา',
-    'pending_review' => 'รอตรวจสัญญา',
-    'awaiting_signature' => 'รอลงนาม',
-    'signed' => 'ลงนามแล้ว',
-    'pending_disbursement' => 'รอเบิกจ่าย',
-    'active' => 'อยู่ระหว่างชำระ',
-    'completed' => 'ชำระครบ',
-    'closed' => 'ปิดสัญญา',
-    'cancelled' => 'ยกเลิก',
-];
+$contractStatusLabels = loan_contract_status_labels();
 $scheduleStatusLabels = [
     'scheduled' => 'รอชำระ',
     'partial' => 'ชำระบางส่วน',
@@ -196,7 +187,7 @@ function post_approval_contract_for_update(PDO $db, array $user, int $contractId
 {
     [$scopeSql, $scopeParameters] = post_approval_scope($user);
     $scopeSql .= ' AND ' . loan_visibility_scope($user);
-    $query = $db->prepare("SELECT lc.*, a.application_no, a.assigned_officer_id, c.name AS organization_name, c.province_id FROM loan_contracts lc LEFT JOIN loan_applications a ON a.id = lc.loan_application_id JOIN cooperatives c ON c.id = lc.cooperative_id WHERE lc.id = ? AND {$scopeSql} FOR UPDATE");
+    $query = $db->prepare("SELECT lc.*, a.application_no, a.assigned_officer_id, a.admin_unlocked_at, c.name AS organization_name, c.province_id FROM loan_contracts lc LEFT JOIN loan_applications a ON a.id = lc.loan_application_id JOIN cooperatives c ON c.id = lc.cooperative_id WHERE lc.id = ? AND {$scopeSql} FOR UPDATE");
     $query->execute(array_merge([$contractId], $scopeParameters));
     $contract = $query->fetch();
     if (!$contract) {
@@ -207,19 +198,10 @@ function post_approval_contract_for_update(PDO $db, array $user, int $contractId
 
 function post_approval_contract_transitions(string $status): array
 {
-    $transitions = [
-        'awaiting_preparation' => ['awaiting_preparation', 'draft', 'cancelled'],
-        'draft' => ['draft', 'pending_review', 'cancelled'],
-        'pending_review' => ['pending_review', 'draft', 'awaiting_signature', 'cancelled'],
-        'awaiting_signature' => ['awaiting_signature', 'signed', 'cancelled'],
-        'signed' => ['signed', 'pending_disbursement', 'cancelled'],
-        'pending_disbursement' => ['pending_disbursement', 'cancelled'],
-        'active' => ['active'],
-        'completed' => ['completed', 'closed'],
-        'closed' => ['closed'],
-        'cancelled' => ['cancelled'],
-    ];
-    return $transitions[$status] ?? [$status];
+    if (loan_contract_waits_for_disbursement($status)) {
+        return [$status, 'cancelled'];
+    }
+    return $status === 'completed' ? ['completed', 'closed'] : [];
 }
 
 function post_approval_sync_schedule_status(PDO $db, int $scheduleId): ?string
@@ -270,6 +252,36 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $operation = post_text('operation');
             $contractId = filter_var(post_text('contract_id'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) ?: 0;
 
+            if ($operation === 'import_linked_contract') {
+                if (!$canImportLinkedContract) {
+                    throw new DomainException('คุณไม่มีสิทธิ์นำเข้าสัญญาจากคำขอกู้');
+                }
+                $applicationId = filter_var(post_text('application_id'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) ?: 0;
+                $contractNo = post_approval_contract_number(post_text('contract_no'), true);
+                $startDate = post_approval_date(post_text('start_date'), 'วันที่เริ่มสัญญา', false);
+                $maturityDate = post_approval_date(post_text('maturity_date'), 'วันที่ครบกำหนดสัญญา', false);
+                $db->beginTransaction();
+                loan_post_approval_store($db, $currentUser, $applicationId, 'contract', $_FILES['contract_files'] ?? [], $storedContractFiles, true);
+
+                $query = $db->prepare('SELECT id, maturity_date FROM loan_contracts WHERE loan_application_id = ? FOR UPDATE');
+                $query->execute([$applicationId]);
+                $contract = $query->fetch();
+                $contractId = (int) $contract['id'];
+                $maturityDate = $maturityDate ?? $contract['maturity_date'];
+                if ($startDate && $maturityDate && $maturityDate <= $startDate) {
+                    throw new DomainException('วันที่ครบกำหนดต้องอยู่หลังวันที่เริ่มสัญญา');
+                }
+                $db->prepare('UPDATE loan_contracts SET contract_no = ?, start_date = ?, maturity_date = ? WHERE id = ?')
+                    ->execute([$contractNo, $startDate, $maturityDate, $contractId]);
+                post_approval_audit($db, (int) $currentUser['id'], 'contract.import', 'loan_contract', $contractId, null,
+                    ['application_id' => $applicationId, 'contract_no' => $contractNo, 'start_date' => $startDate, 'maturity_date' => $maturityDate, 'status' => 'pending_disbursement']);
+                workflow_complete_tasks($db, 'contract_preparation', 'loan_application', $applicationId, (int) $currentUser['id']);
+                $db->commit();
+                $_SESSION['tracking_notice'] = 'นำเข้าสัญญาเงินกู้แล้ว สถานะยังไม่เบิกจ่าย';
+                header('Location: dashboard.php?page=contracts&contract=' . $contractId, true, 303);
+                exit;
+            }
+
             if ($operation === 'create_manual_contract') {
                 if (!$canRegisterContract) {
                     throw new DomainException('คุณไม่มีสิทธิ์เพิ่มสัญญาเงินกู้');
@@ -282,7 +294,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if ($startDate && $maturityDate && $maturityDate <= $startDate) {
                     throw new DomainException('วันที่ครบกำหนดต้องอยู่หลังวันที่เริ่มสัญญา');
                 }
-                $uploads = loan_document_prepare_batch($_FILES['contract_files'] ?? [], 0, true);
+                $uploads = loan_document_prepare_batch($_FILES['contract_files'] ?? [], 0);
                 $db->beginTransaction();
                 $organization = $db->prepare("SELECT c.id FROM cooperatives c WHERE c.id = ? AND {$contractOrganizationScope} FOR UPDATE");
                 $organization->execute(array_merge([$cooperativeId], $contractOrganizationParameters));
@@ -291,16 +303,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
                 $query = $db->prepare("INSERT INTO loan_contracts
                     (cooperative_id, contract_no, principal_amount, interest_rate, term_months, start_date, maturity_date, outstanding_principal, status, created_by)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?)");
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending_disbursement', ?)");
                 $query->execute([$cooperativeId, $contractNo, $terms['principal_amount'], $terms['interest_rate'], $terms['term_months'], $startDate, $maturityDate,
                     $terms['principal_amount'], (int) $currentUser['id']]);
                 $contractId = (int) $db->lastInsertId();
                 $contract = post_approval_contract_for_update($db, $currentUser, $contractId);
-                $attachedCount = loan_contract_store_documents($db, $currentUser, $contract, $uploads, $storedContractFiles);
+                loan_contract_store_documents($db, $currentUser, $contract, $uploads, $storedContractFiles);
                 post_approval_audit($db, (int) $currentUser['id'], 'contract.create_manual', 'loan_contract', $contractId, null,
-                    $terms + ['contract_no' => $contractNo, 'cooperative_id' => $cooperativeId, 'start_date' => $startDate, 'maturity_date' => $maturityDate, 'status' => 'draft']);
+                    $terms + ['contract_no' => $contractNo, 'cooperative_id' => $cooperativeId, 'start_date' => $startDate, 'maturity_date' => $maturityDate, 'status' => 'pending_disbursement']);
                 $db->commit();
-                $_SESSION['tracking_notice'] = $attachedCount > 0 ? 'บันทึกสัญญาและแนบไฟล์เรียบร้อยแล้ว' : 'บันทึกสัญญาเรียบร้อยแล้ว';
+                $_SESSION['tracking_notice'] = 'นำเข้าสัญญาเงินกู้แล้ว สถานะยังไม่เบิกจ่าย';
                 header('Location: dashboard.php?page=contracts&contract=' . $contractId, true, 303);
                 exit;
             }
@@ -320,7 +332,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
 
             if ($operation === 'save_contract') {
-                if (!account_can($currentUser, 'contracts.manage')) {
+                if (!$canManageContract) {
                     throw new DomainException('คุณไม่มีสิทธิ์จัดการสัญญา');
                 }
                 $contractNo = post_approval_contract_number(post_text('contract_no'));
@@ -340,23 +352,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if ($isCancellation && (mb_strlen($cancellationReason, 'UTF-8') < 5 || mb_strlen($cancellationReason, 'UTF-8') > 1000)) {
                     throw new DomainException('กรุณาระบุเหตุผลการยกเลิกสัญญา 5–1,000 ตัวอักษร');
                 }
-                if ($contractNo === null && ($contract['loan_application_id'] === null || !in_array($targetStatus, ['awaiting_preparation', 'draft', 'cancelled'], true))) {
-                    throw new DomainException('กรุณาระบุเลขที่สัญญาก่อนส่งตรวจสัญญา');
+                if ($contractNo === null && $contract['loan_application_id'] === null) {
+                    throw new DomainException('กรุณาระบุเลขที่สัญญา');
                 }
-                if (in_array($targetStatus, ['awaiting_signature', 'signed', 'pending_disbursement'], true) && (!$startDate || !$maturityDate)) {
-                    throw new DomainException('กรุณาระบุวันที่เริ่มและวันที่ครบกำหนดสัญญา');
-                }
-                $signedAt = $targetStatus === 'signed' && !$contract['signed_at'] ? gmdate('Y-m-d H:i:s') : $contract['signed_at'];
                 if ($isCancellation) {
-                    $query = $db->prepare("UPDATE loan_contracts SET contract_no = ?, start_date = ?, maturity_date = ?, status = 'cancelled', signed_at = ?, cancelled_at = UTC_TIMESTAMP(), cancelled_by = ?, cancellation_reason = ? WHERE id = ?");
-                    $query->execute([$contractNo, $startDate, $maturityDate, $signedAt, (int) $currentUser['id'], $cancellationReason, $contractId]);
+                    $query = $db->prepare("UPDATE loan_contracts SET contract_no = ?, start_date = ?, maturity_date = ?, status = 'cancelled', cancelled_at = UTC_TIMESTAMP(), cancelled_by = ?, cancellation_reason = ? WHERE id = ?");
+                    $query->execute([$contractNo, $startDate, $maturityDate, (int) $currentUser['id'], $cancellationReason, $contractId]);
                 } else {
-                    $query = $db->prepare('UPDATE loan_contracts SET contract_no = ?, start_date = ?, maturity_date = ?, status = ?, signed_at = ? WHERE id = ?');
-                    $query->execute([$contractNo, $startDate, $maturityDate, $targetStatus, $signedAt, $contractId]);
+                    $query = $db->prepare('UPDATE loan_contracts SET contract_no = ?, start_date = ?, maturity_date = ?, status = ? WHERE id = ?');
+                    $query->execute([$contractNo, $startDate, $maturityDate, $targetStatus, $contractId]);
                 }
                 $oldValues = ['contract_no' => $contract['contract_no'], 'status' => $contract['status']];
                 $newValues = ['contract_no' => $contractNo, 'status' => $targetStatus, 'reason' => $isCancellation ? $cancellationReason : null];
-                if ($contract['loan_application_id'] === null && $contract['status'] === 'draft' && !$isCancellation && loan_contract_can_register($currentUser)) {
+                if (!$isCancellation && loan_contract_can_edit_terms($currentUser, $contract)) {
                     $terms = post_approval_contract_terms();
                     $db->prepare('UPDATE loan_contracts SET principal_amount = ?, interest_rate = ?, term_months = ?, outstanding_principal = ? WHERE id = ?')
                         ->execute([$terms['principal_amount'], $terms['interest_rate'], $terms['term_months'], $terms['principal_amount'], $contractId]);
@@ -367,8 +375,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if ($contract['loan_application_id'] !== null && $isCancellation && notification_schema_ready($db)) {
                     $db->prepare("UPDATE workflow_tasks SET status = 'cancelled', completed_at = COALESCE(completed_at, UTC_TIMESTAMP()), completed_by = ? WHERE task_type = 'contract_preparation' AND entity_type = 'loan_application' AND entity_id = ? AND status IN ('open', 'in_progress')")
                         ->execute([(int) $currentUser['id'], (int) $contract['loan_application_id']]);
-                } elseif ($contract['loan_application_id'] !== null && $targetStatus !== 'awaiting_preparation') {
-                    workflow_complete_tasks($db, 'contract_preparation', 'loan_application', (int) $contract['loan_application_id'], (int) $currentUser['id']);
                 }
                 if ($isCancellation) {
                     $recipients = notification_active_user_ids($db, 'cooperative_user', null, (int) $contract['cooperative_id']);
@@ -389,18 +395,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
 
             if ($operation === 'activate_contract') {
-                if (!account_can($currentUser, 'contracts.manage')) {
+                if (!$canManageContract) {
                     throw new DomainException('คุณไม่มีสิทธิ์บันทึกการเบิกจ่าย');
                 }
                 $disbursedAt = post_approval_datetime(post_text('disbursed_at'), 'วันและเวลาเบิกจ่าย');
                 $db->beginTransaction();
                 $contract = post_approval_contract_for_update($db, $currentUser, $contractId);
-                if (!in_array($contract['status'], ['signed', 'pending_disbursement'], true)
-                    || ($contract['contract_no'] ?? '') === '' || !$contract['start_date'] || !$contract['maturity_date']) {
-                    throw new DomainException('สัญญาต้องลงนามและมีข้อมูลครบก่อนบันทึกการเบิกจ่าย');
+                if (!loan_contract_waits_for_disbursement($contract['status']) || $contract['disbursed_at'] !== null) {
+                    throw new DomainException('สัญญานี้ไม่อยู่ในสถานะที่บันทึกการเบิกจ่ายได้');
+                }
+                if ($contract['admin_unlocked_at'] !== null) {
+                    throw new DomainException('คำขอนี้กำลังแก้ไขข้อมูลที่อนุมัติ กรุณาบันทึกการเบิกจ่ายหลังระบบล็อกข้อมูลอีกครั้ง');
+                }
+                if (!$contract['contract_no'] || !$contract['start_date'] || !$contract['maturity_date']) {
+                    throw new DomainException('กรุณาบันทึกเลขที่สัญญา วันที่เริ่ม และวันที่ครบกำหนดก่อนบันทึกการเบิกจ่าย');
                 }
                 $db->prepare("UPDATE loan_contracts SET status = 'active', disbursed_at = ?, locked_at = COALESCE(locked_at, UTC_TIMESTAMP()) WHERE id = ?")->execute([$disbursedAt, $contractId]);
                 post_approval_audit($db, (int) $currentUser['id'], 'contract.disburse', 'loan_contract', $contractId, ['status' => $contract['status']], ['status' => 'active', 'disbursed_at' => $disbursedAt]);
+                if ($contract['loan_application_id'] !== null) {
+                    workflow_complete_tasks($db, 'contract_preparation', 'loan_application', (int) $contract['loan_application_id'], (int) $currentUser['id']);
+                }
                 $cooperativeUsers = notification_active_user_ids($db, 'cooperative_user', null, (int) $contract['cooperative_id']);
                 notification_create_for_users($db, $cooperativeUsers, 'contract', 'สัญญาเริ่มใช้งานแล้ว', 'สัญญา ' . $contract['contract_no'] . ' บันทึกการเบิกจ่ายแล้ว กรุณาติดตามกำหนดชำระในระบบ', 'normal', 'dashboard.php?page=debt&contract=' . $contractId, 'contract:' . $contractId . ':active', 'loan_contract', $contractId);
                 $db->commit();
@@ -698,7 +712,7 @@ $overdueUpdate = $db->prepare("UPDATE repayment_schedules rs JOIN loan_contracts
 $overdueUpdate->execute($trackingScopeParameters);
 
 $query = $db->prepare("SELECT
-    lc.*, a.application_no, a.purpose, a.assigned_officer_id,
+    lc.*, a.application_no, a.purpose, a.assigned_officer_id, a.admin_unlocked_at,
     c.name AS organization_name, c.province_id, u.full_name AS officer_name, canceller.full_name AS cancelled_by_name,
     (SELECT COUNT(*) FROM repayment_schedules rs WHERE rs.contract_id = lc.id) AS schedule_count,
     (SELECT COUNT(*) FROM repayment_schedules rs WHERE rs.contract_id = lc.id AND (rs.status = 'overdue' OR (rs.due_date < CURRENT_DATE() AND rs.status IN ('scheduled', 'partial')))) AS overdue_count,
@@ -715,9 +729,19 @@ $query->execute($trackingScopeParameters);
 $contractRows = $query->fetchAll();
 
 $showContractRegistration = $canRegisterContract && (($_GET['action'] ?? '') === 'new'
-    || ($_SERVER['REQUEST_METHOD'] === 'POST' && post_text('operation') === 'create_manual_contract'));
+    || ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array(post_text('operation'), ['create_manual_contract', 'import_linked_contract'], true)));
+$importFromApplication = $canImportLinkedContract && ($_GET['source'] ?? 'application') !== 'direct';
 $contractRegistrationOrganizations = [];
-if ($showContractRegistration) {
+$contractRegistrationApplications = [];
+if ($showContractRegistration && $importFromApplication) {
+    $query = $db->prepare("SELECT a.id, a.application_no, c.name AS organization_name
+        FROM loan_applications a JOIN cooperatives c ON c.id = a.cooperative_id
+        LEFT JOIN loan_contracts lc ON lc.loan_application_id = a.id
+        WHERE c.province_id = ? AND a.status = 'approved' AND a.admin_unlocked_at IS NULL AND lc.id IS NULL
+        ORDER BY a.approved_at DESC, a.id DESC");
+    $query->execute([(int) $currentUser['province_id']]);
+    $contractRegistrationApplications = $query->fetchAll();
+} elseif ($showContractRegistration) {
     $query = $db->prepare("SELECT c.id, c.name, p.name AS province_name FROM cooperatives c JOIN provinces p ON p.id = c.province_id
         WHERE {$contractOrganizationScope} ORDER BY c.name, p.name, c.id");
     $query->execute($contractOrganizationParameters);
@@ -726,7 +750,7 @@ if ($showContractRegistration) {
 
 $trackingSummary = ['total' => count($contractRows), 'preparation' => 0, 'active' => 0, 'overdue' => 0, 'outstanding' => 0.0];
 foreach ($contractRows as $contractRow) {
-    if (in_array($contractRow['status'], ['awaiting_preparation', 'draft', 'pending_review', 'awaiting_signature', 'signed', 'pending_disbursement'], true)) {
+    if (loan_contract_waits_for_disbursement($contractRow['status'])) {
         $trackingSummary['preparation']++;
     }
     if ($contractRow['status'] === 'active') {

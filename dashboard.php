@@ -104,7 +104,7 @@ require __DIR__ . '/nav.php';
       <?php $showAddContract = $page === 'contracts' && $canRegisterContract && !$showContractRegistration; ?>
       <?php if ($showAddContract): ?>
       <div class="d-flex flex-wrap gap-2">
-        <a class="btn btn-primary" href="dashboard.php?page=contracts&amp;action=new"><?= app_icon('document') ?> เพิ่มสัญญาเงินกู้</a>
+        <a class="btn btn-primary" href="dashboard.php?page=contracts&amp;action=new"><?= app_icon('upload') ?> นำเข้าสัญญาเงินกู้</a>
       <?php endif; ?>
         <button class="btn btn-outline-primary" type="button" data-export-table="recordsTable" data-export-name="<?= e($page) ?>.csv"><?= app_icon('download') ?> ส่งออก CSV</button>
       <?php if ($showAddContract): ?></div><?php endif; ?>
