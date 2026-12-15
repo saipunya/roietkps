@@ -1,0 +1,320 @@
+#!/usr/bin/env python3
+"""Upload selected project files using the local VS Code FTP settings."""
+import argparse
+import ctypes as ct
+import fcntl
+import fnmatch
+import ftplib
+import getpass
+import hashlib
+import json
+import os
+import ssl
+import subprocess
+import sys
+import tempfile
+from pathlib import Path, PurePosixPath
+
+ROOT = Path(__file__).resolve().parent
+
+
+def keychain(service, account, password=None):
+    """Read or update a generic password without putting it in process arguments."""
+    api = ct.CDLL('/System/Library/Frameworks/Security.framework/Security')
+    service, account = service.encode(), account.encode()
+    key = (None, len(service), service, len(account), account)
+    size, data, item = ct.c_uint32(), ct.c_void_p(), ct.c_void_p()
+    if password is None:
+        status = api.SecKeychainFindGenericPassword(
+            *key, ct.byref(size), ct.byref(data), None)
+        if status == -25300:  # errSecItemNotFound
+            return None
+        if not status:
+            try:
+                return ct.string_at(data, size.value).decode()
+            finally:
+                api.SecKeychainItemFreeContent(None, data)
+    else:
+        raw = password.encode()
+        status = api.SecKeychainAddGenericPassword(*key, len(raw), raw, None)
+        if status == -25299:  # errSecDuplicateItem
+            status = api.SecKeychainFindGenericPassword(
+                *key, None, None, ct.byref(item))
+            if not status:
+                try:
+                    status = api.SecKeychainItemModifyAttributesAndData(
+                        item, None, len(raw), raw)
+                finally:
+                    api.CFRelease(item)
+    if status:
+        raise OSError(f'macOS Keychain error {status}')
+
+
+def login(ftp, host, port, user, save, automatic=False):
+    service = f'roietkps.upload.ftps://{host}:{port}'
+    password = None
+    if sys.platform == 'darwin' and not save:
+        try:
+            password = keychain(service, user)
+        except OSError as error:
+            print(error, file=sys.stderr)
+    if password is None and automatic:
+        raise ValueError('Keychain unavailable. Run ./upload --save-password')
+    if password is None:
+        password = getpass.getpass('FTP password: ')
+    if not password or '\r' in password or '\n' in password:
+        raise ValueError('Invalid FTP password')
+    try:
+        ftp.login(user, password)
+    except ftplib.error_perm as error:
+        if not save and sys.platform == 'darwin':
+            print('To update your password, run ./upload --save-password', file=sys.stderr)
+        raise
+    if save:
+        keychain(service, user, password)
+        print('FTP password saved in macOS Keychain.')
+
+
+class UploadFTP(ftplib.FTP_TLS):
+    def ntransfercmd(self, cmd, rest=None):
+        # ProFTPD may require LIST and STOR to resume the control TLS session.
+        conn, size = ftplib.FTP.ntransfercmd(self, cmd, rest)
+        try:
+            data = self.context.wrap_socket(
+                conn, server_hostname=self.host, session=self.sock.session
+            )
+        except Exception:
+            conn.close()
+            raise
+        return data, size
+
+
+def remote_path(value):
+    path = PurePosixPath(value)
+    if not path.is_absolute() or '..' in path.parts or any(ord(c) < 32 for c in value):
+        raise ValueError(f'Invalid remote directory: {value!r}')
+    return path
+
+
+def select_file(name, patterns, root=ROOT):
+    source = Path(name).absolute()
+    relative = source.relative_to(root)
+    if (source.resolve() != source or not source.is_file()
+            or any(part.startswith('.') for part in relative.parts)
+            or any(ord(c) < 32 for c in name)):
+        raise ValueError(f'Expected a regular project file: {name!r}')
+    key = relative.as_posix().casefold()
+    for pattern in patterns:
+        if any(fnmatch.fnmatchcase(candidate, pattern.casefold()) for candidate in (key, '/' + key)):
+            raise ValueError(f'Ignored by {pattern}: {name}')
+    return relative
+
+
+def changed_files(patterns):
+    def paths(*args):
+        result = subprocess.check_output(['git', *args, '-z', '--'], cwd=ROOT)
+        return {os.fsdecode(path) for path in result.split(b'\0') if path}
+
+    if paths('ls-files', '--unmerged'):
+        raise ValueError('Resolve Git conflicts before uploading.')
+    names = paths('diff', '--name-only', '--no-renames', '--diff-filter=AMT', 'HEAD')
+    names.update(paths('ls-files', '--others', '--exclude-standard'))
+    return web_files(names, patterns, ROOT)
+
+
+def web_files(names, patterns, root):
+    extensions = {'.php', '.html', '.htm', '.css', '.js', '.mjs', '.svg',
+                  '.png', '.jpg', '.jpeg', '.webp', '.gif', '.ico', '.avif',
+                  '.woff', '.woff2', '.ttf', '.otf', '.webmanifest'}
+    files = []
+    for name in sorted(names):
+        path = Path(name)
+        if (path.parts[0].casefold() in {'database', 'docs', 'tools', 'config', 'tests', 'tmp', 'output'}
+                or path.suffix.casefold() not in extensions):
+            print(f'Skipped (outside web files): {name!r}')
+            continue
+        try:
+            files.append(select_file(str(root / path), patterns, root))
+        except ValueError:
+            print(f'Skipped (ignored or unsafe): {name!r}')
+    return files
+
+
+def check_target(ftp, file, root=ROOT):
+    name = file.name
+    print(f'Directory: {ftp.pwd()}')
+    for target in ('.', name):
+        try:
+            response = ftp.sendcmd('MLST ' + target)
+        except ftplib.error_perm as error:
+            print(f'MLST {target}: {error}')
+            continue
+        facts = next((line.strip().split(' ', 1)[0] for line in response.splitlines()
+                      if line.startswith(' ') and '=' in line), '')
+        info = dict(item.split('=', 1) for item in facts.lower().split(';') if '=' in item)
+        print(target, ' '.join(f'{key}={info.get(key, "?")}'
+                               for key in ('type', 'perm', 'unix.mode', 'size')))
+        if target != name or info.get('type') != 'file':
+            continue
+        local = root / file
+        if info.get('size', '').isdigit() and int(info['size']) != local.stat().st_size:
+            print(f'DIFFERENT {name} (size)')
+            return False
+        remote_hash = hashlib.sha256()
+        ftp.retrbinary('RETR ' + name, remote_hash.update)
+        local_hash = hashlib.sha256()
+        with local.open('rb') as source:
+            for chunk in iter(lambda: source.read(65536), b''):
+                local_hash.update(chunk)
+        matches = local_hash.digest() == remote_hash.digest()
+        print(f'{"MATCH" if matches else "DIFFERENT"} {name} (SHA-256)')
+        return matches
+    print(f'UNKNOWN {name} (remote file unavailable)')
+    return False
+
+
+def deploy_pushed(config, base, args):
+    def git(*command):
+        return subprocess.check_output(['git', *command], cwd=ROOT)
+
+    state = ROOT / '.git' / 'ftps-main'
+    with state.with_suffix('.lock').open('a') as lock, tempfile.TemporaryDirectory() as directory:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        target = git('rev-parse', '--verify', 'refs/remotes/origin/main').decode().strip()
+        if git('reflog', '-1', '--format=%gs', 'refs/remotes/origin/main').strip() != b'update by push':
+            raise ValueError('origin/main was not updated by a push. Push main first.')
+        previous = state.read_text().strip()
+        if len(previous) != len(target) or not all(c in '0123456789abcdef' for c in previous):
+            raise ValueError('Invalid deployment checkpoint')
+        if previous == target:
+            print('No pending push to deploy.')
+            return
+        print(f'FTPS origin/main {previous[:8]} -> {target[:8]}', flush=True)
+        root = Path(directory).resolve()
+        # Read blobs directly so local edits and symlinks cannot enter a deployment.
+        changes = git('diff', '--raw', '-z', '--no-renames', '--no-abbrev',
+                      previous, target, '--').split(b'\0')
+        names = []
+        for header, raw in zip(changes[::2], changes[1::2]):
+            _, mode, _, blob, _ = header.split()
+            name = raw.decode()
+            if mode not in (b'100644', b'100755'):
+                print(f'Skipped deletion or non-file: {name!r}')
+                continue
+            path = root / name
+            if path.is_absolute() and (root not in path.parents or '..' in path.parts):
+                raise ValueError('Invalid Git path')
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open('xb') as output:
+                subprocess.run(['git', 'cat-file', 'blob', blob.decode()], cwd=ROOT,
+                               stdout=output, check=True)
+            names.append(name)
+        files = web_files(names, config.get('ignore', []), root)
+        if files:
+            transfer(config, base, args, files, root)
+        if not args.dry_run:
+            pending = state.with_suffix('.new')
+            pending.write_text(target + '\n')
+            pending.replace(state)
+            print(f'FTPS complete ({len(files)} web files).')
+
+
+def enter_directory(ftp, base, parent):
+    ftp.cwd(str(base))
+    for part in parent.parts:
+        try:
+            ftp.cwd(part)
+        except ftplib.error_perm as error:
+            if not str(error).startswith('550'):
+                raise
+            ftp.mkd(part)
+            ftp.cwd(part)
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument('--pushed', action='store_true', help='retry pending origin/main deployment')
+    cli.add_argument('--changed', action='store_true', help='select uncommitted web changes and new files using Git')
+    cli.add_argument('--save-password', action='store_true', help='verify and save or replace the FTP password in macOS Keychain')
+    cli.add_argument('--dry-run', action='store_true', help='preview uploads offline')
+    cli.add_argument('--list', action='store_true', help='list the remote directory')
+    cli.add_argument('--check', action='store_true', help='inspect permissions and compare contents without writing')
+    cli.add_argument('--remote', help='override the remote directory, e.g. /public_html')
+    cli.add_argument('files', nargs='*', help='project files to upload')
+    args = cli.parse_args()
+    if args.pushed and (args.changed or args.files or args.list or args.check or args.save_password or args.remote):
+        cli.error('--pushed only supports --dry-run')
+    if args.changed and (args.files or args.list or args.save_password):
+        cli.error('--changed cannot be combined with filenames, --list or --save-password')
+    if sum((args.list, args.check, args.dry_run)) > 1 or (args.list and args.files):
+        cli.error('choose one mode: --list, --check FILE, or --dry-run FILE')
+    if args.save_password and (sys.platform != 'darwin' or args.files or args.list or args.check or args.dry_run or args.remote):
+        cli.error('run ./upload --save-password by itself on macOS')
+    if not args.save_password and not args.list and not args.files and not args.changed and not args.pushed:
+        cli.error('specify files, e.g. ./upload hello.php, or use --list')
+
+    config = json.loads((ROOT / '.vscode/sftp.json').read_text())
+    if config['protocol'] != 'ftp' or config['secure'] is not True:
+        cli.error('This command requires explicit FTPS (protocol ftp, secure true)')
+    base = remote_path(args.remote if args.remote is not None else config['remotePath'])
+    if args.pushed:
+        return deploy_pushed(config, base, args)
+    patterns = config.get('ignore', [])
+    if args.changed:
+        files = changed_files(patterns)
+        if not files:
+            print('No changed web files to upload.')
+            return
+    else:
+        files = [select_file(name, patterns) for name in args.files]
+    transfer(config, base, args, files, ROOT)
+
+
+def transfer(config, base, args, files, root):
+    host, port, user = config['host'], config['port'], config['username']
+    print(f'FTPS {user}@{host}:{port}  {base}')
+    for file in files:
+        print(f'{file} -> {base / file}')
+    if args.dry_run:
+        return
+
+    with UploadFTP(context=ssl.create_default_context(), timeout=30) as ftp:
+        ftp.connect(host, port)
+        ftp.auth()
+        login(ftp, host, port, user, args.save_password, args.pushed)
+        if args.save_password:
+            return
+        ftp.prot_p()
+        if args.list:
+            ftp.cwd(str(base))
+            ftp.dir()
+            return
+        for file in files:
+            if args.pushed:
+                enter_directory(ftp, base, file.parent)
+            else:
+                ftp.cwd(str(base / file.parent))
+            if args.check:
+                check_target(ftp, file)
+                continue
+            with (root / file).open('rb') as data:
+                try:
+                    ftp.storbinary('STOR ' + file.name, data)
+                except ftplib.error_perm as error:
+                    if str(error).startswith('550'):
+                        print(f'STOR rejected for {base / file}', file=sys.stderr)
+                        try:
+                            if check_target(ftp, file, root):
+                                print(f'Already up to date: {base / file}')
+                                continue
+                        except ftplib.all_errors as diagnostic:
+                            print(f'Permission check failed: {diagnostic}', file=sys.stderr)
+                    raise
+            print(f'Uploaded {base / file}')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except ftplib.all_errors + (ValueError, KeyError, subprocess.CalledProcessError) as error:
+        sys.exit(f'Upload error: {error}')
